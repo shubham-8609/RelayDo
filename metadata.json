@@ -1,0 +1,6 @@
+{
+  "name": "RelayDo",
+  "description": "Real-time shared Duo & Squad task coordination app with invite links, completion timestamps, refusal or reschedule proposals, and customizable persistent overdue reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

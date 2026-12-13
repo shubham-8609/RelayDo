@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">RelayDo</string>
+    <string name="auth_headline">Pass tasks. Close the loop.</string>
+    <string name="auth_subtitle">Create a Duo or Squad, share an invite link, and stay on sync with live due times, completion timestamps, and custom overdue nudges.</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="nav_inbox">Inbox</string>
+    <string name="nav_sent">Sent</string>
+    <string name="nav_groups">Groups</string>
+    <string name="nav_activity">Activity</string>
+    <string name="action_assign_task">Assign Task</string>
+    <string name="action_new_group">New Group</string>
+    <string name="action_join_link">Join Link</string>
+    <string name="action_share_invite">Share Link</string>
+    <string name="action_copy_invite">Copy</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="notif_channel_tasks_name">Assigned Tasks</string>
+    <string name="notif_channel_tasks_desc">Instant alerts when a teammate assigns a new task to you.</string>
+    <string name="notif_channel_overdue_name">Persistent Overdue Nudges</string>
+    <string name="notif_channel_overdue_desc">Custom-interval reminders for tasks past their due time.</string>
+    <string name="notif_channel_updates_name">Completions &amp; Responses</string>
+    <string name="notif_channel_updates_desc">Completion timestamps, refusals, and reschedule proposals from your team.</string>
+</resources>

@@ -1,0 +1,366 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validation Blueprints ---
+
+    function isValidUserProfile(data) {
+      return isValidId(data.uid) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 160 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTaskGroup(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.type in ['DUO', 'SQUAD'] &&
+             data.maxMembers is int &&
+             ((data.type == 'DUO' && data.maxMembers == 2) || (data.type == 'SQUAD' && data.maxMembers == 20)) &&
+             isValidId(data.ownerId) &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= data.maxMembers &&
+             data.memberUids[0] is string &&
+             data.memberNames is map &&
+             data.memberNames.size() >= 1 &&
+             data.memberNames.size() <= 20 &&
+             isValidInviteCode(data.inviteCode) &&
+             (!('lastUsedInviteCode' in data) || data.lastUsedInviteCode == null || isValidInviteCode(data.lastUsedInviteCode)) &&
+             data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 5 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupInvite(data) {
+      return isValidInviteCode(data.inviteCode) &&
+             isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+             data.groupType in ['DUO', 'SQUAD'] &&
+             data.maxMembers is int &&
+             ((data.groupType == 'DUO' && data.maxMembers == 2) || (data.groupType == 'SQUAD' && data.maxMembers == 20)) &&
+             isValidId(data.ownerId) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSharedTask(data) {
+      return isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+             isValidId(data.assignerId) &&
+             data.assignerName is string && data.assignerName.size() >= 1 && data.assignerName.size() <= 80 &&
+             isValidId(data.assigneeId) &&
+             data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+             data.category in ['PRODUCTIVITY', 'CHORES', 'ERRANDS', 'FITNESS', 'STUDY', 'PERSONAL'] &&
+             data.cadence in ['ONCE', 'DAILY', 'WEEKLY'] &&
+             data.dueAt is timestamp &&
+             data.allowRefusal is bool &&
+             data.persistentOverdueEnabled is bool &&
+             data.overdueIntervalMinutes is int && data.overdueIntervalMinutes >= 1 && data.overdueIntervalMinutes <= 1440 &&
+             data.overdueNudgeMessage is string && data.overdueNudgeMessage.size() <= 160 &&
+             data.status in ['PENDING', 'COMPLETED', 'REFUSED', 'RESCHEDULE_PROPOSED'] &&
+             (!('refusalReason' in data) || data.refusalReason == null || (data.refusalReason is string && data.refusalReason.size() <= 240)) &&
+             (!('proposedDueAt' in data) || data.proposedDueAt == null || data.proposedDueAt is timestamp) &&
+             (!('proposedReason' in data) || data.proposedReason == null || (data.proposedReason is string && data.proposedReason.size() <= 240)) &&
+             (!('completedAt' in data) || data.completedAt == null || isValidTimestamp(data.completedAt)) &&
+             (!('lastNudgeAt' in data) || data.lastNudgeAt == null || isValidTimestamp(data.lastNudgeAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActivityEvent(data) {
+      return isValidId(data.recipientUid) &&
+             isValidId(data.actorUid) &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+             isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+             isValidId(data.taskId) &&
+             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
+             data.eventType in [
+               'TASK_ASSIGNED',
+               'TASK_COMPLETED',
+               'TASK_REFUSED',
+               'RESCHEDULE_PROPOSED',
+               'RESCHEDULE_APPROVED',
+               'RESCHEDULE_DECLINED',
+               'MANUAL_NUDGE'
+             ] &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+             data.read is bool &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- 1. /users/{userId} (Owner-Isolated PII) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. /groups/{groupId} (Duo & Squad Teams) ---
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().memberNames.keys().hasOnly([request.auth.uid]) &&
+                       incoming().memberNames[request.auth.uid] is string &&
+                       incoming().memberNames[request.auth.uid].size() >= 1 &&
+                       incoming().memberNames[request.auth.uid].size() <= 80 &&
+                       incoming().keys().hasAll(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'accentIndex', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'accentIndex', 'createdAt', 'updatedAt']) &&
+                       isValidTaskGroup(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode));
+
+      allow update: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       isValidTaskGroup(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().type == existing().type &&
+                       incoming().maxMembers == existing().maxMembers &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Owner updates group name or accent
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'accentIndex', 'updatedAt'])
+                         ) ||
+                         // Action 2: Authenticated user joins via valid inviteCode within Duo/Squad capacity
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           (request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.size() <= existing().maxMembers &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().lastUsedInviteCode == existing().inviteCode &&
+                           incoming().memberNames.keys().hasAll(existing().memberNames.keys()) &&
+                           incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
+                           incoming().memberNames[request.auth.uid] is string &&
+                           incoming().memberNames[request.auth.uid].size() >= 1 &&
+                           incoming().memberNames[request.auth.uid].size() <= 80 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'lastUsedInviteCode', 'updatedAt'])
+                         ) ||
+                         // Action 3: Non-owner member leaves the group
+                         (
+                           (request.auth.uid in existing().memberUids) &&
+                           request.auth.uid != existing().ownerId &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(groupId) && request.auth.uid == existing().ownerId;
+    }
+
+    // --- 3. /invites/{inviteCode} (Direct Invite Code Lookup) ---
+    match /invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       incoming().inviteCode == inviteCode &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['inviteCode', 'groupId', 'groupName', 'groupType', 'maxMembers', 'ownerId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['inviteCode', 'groupId', 'groupName', 'groupType', 'maxMembers', 'ownerId', 'createdAt']) &&
+                       isValidGroupInvite(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/groups/$(incoming().groupId));
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) && existing().ownerId == request.auth.uid;
+    }
+
+    // --- 4. /tasks/{taskId} (Single-Assignee Shared Tasks) ---
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) &&
+                    (request.auth.uid == existing().assigneeId || request.auth.uid == existing().assignerId);
+
+      allow list: if isSignedIn() &&
+                     (request.auth.uid == existing().assigneeId || request.auth.uid == existing().assignerId);
+
+      allow create: if isSignedIn() &&
+                       isValidId(taskId) &&
+                       incoming().assignerId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'groupId', 'groupName', 'assignerId', 'assignerName',
+                         'assigneeId', 'assigneeName', 'title', 'description',
+                         'importance', 'category', 'cadence', 'dueAt',
+                         'allowRefusal', 'persistentOverdueEnabled',
+                         'overdueIntervalMinutes', 'overdueNudgeMessage',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'groupId', 'groupName', 'assignerId', 'assignerName',
+                         'assigneeId', 'assigneeName', 'title', 'description',
+                         'importance', 'category', 'cadence', 'dueAt',
+                         'allowRefusal', 'persistentOverdueEnabled',
+                         'overdueIntervalMinutes', 'overdueNudgeMessage',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSharedTask(incoming()) &&
+                       exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&
+                       (request.auth.uid in get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.memberUids) &&
+                       (incoming().assigneeId in get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.memberUids);
+
+      allow update: if isSignedIn() &&
+                       isValidId(taskId) &&
+                       isValidSharedTask(incoming()) &&
+                       existing().status != 'COMPLETED' &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().groupName == existing().groupName &&
+                       incoming().assignerId == existing().assignerId &&
+                       incoming().assignerName == existing().assignerName &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Assignee marks task COMPLETED with server timestamp
+                         (
+                           request.auth.uid == existing().assigneeId &&
+                           existing().status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+                           incoming().status == 'COMPLETED' &&
+                           'completedAt' in incoming() &&
+                           isValidTimestamp(incoming().completedAt) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt'])
+                         ) ||
+                         // Action 2: Assignee refuses task (only if allowRefusal == true)
+                         (
+                           request.auth.uid == existing().assigneeId &&
+                           existing().allowRefusal == true &&
+                           existing().status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+                           incoming().status == 'REFUSED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refusalReason', 'updatedAt'])
+                         ) ||
+                         // Action 3: Assignee suggests a new due date/time (only if allowRefusal == true)
+                         (
+                           request.auth.uid == existing().assigneeId &&
+                           existing().allowRefusal == true &&
+                           existing().status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+                           incoming().status == 'RESCHEDULE_PROPOSED' &&
+                           'proposedDueAt' in incoming() &&
+                           incoming().proposedDueAt is timestamp &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'proposedDueAt', 'proposedReason', 'updatedAt'])
+                         ) ||
+                         // Action 4: Assigner approves or declines a reschedule proposal
+                         (
+                           request.auth.uid == existing().assignerId &&
+                           existing().status == 'RESCHEDULE_PROPOSED' &&
+                           incoming().status == 'PENDING' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAt', 'proposedDueAt', 'proposedReason', 'updatedAt'])
+                         ) ||
+                         // Action 5: Assigner sends an immediate manual overdue nudge
+                         (
+                           request.auth.uid == existing().assignerId &&
+                           existing().status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+                           'lastNudgeAt' in incoming() &&
+                           isValidTimestamp(incoming().lastNudgeAt) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastNudgeAt', 'updatedAt'])
+                         ) ||
+                         // Action 6: Assigner edits or reassigns a non-completed task
+                         (
+                           request.auth.uid == existing().assignerId &&
+                           incoming().status == 'PENDING' &&
+                           (incoming().assigneeId in get(/databases/$(database)/documents/groups/$(existing().groupId)).data.memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'description', 'importance', 'category', 'cadence',
+                             'dueAt', 'allowRefusal', 'persistentOverdueEnabled',
+                             'overdueIntervalMinutes', 'overdueNudgeMessage',
+                             'assigneeId', 'assigneeName', 'status',
+                             'refusalReason', 'proposedDueAt', 'proposedReason', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(taskId) && existing().assignerId == request.auth.uid;
+    }
+
+    // --- 5. /activity/{eventId} (Real-Time Alerts & Completion Logs) ---
+    match /activity/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().read == false &&
+                       incoming().keys().hasAll([
+                         'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
+                         'taskId', 'taskTitle', 'eventType', 'message', 'read', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
+                         'taskId', 'taskTitle', 'eventType', 'message', 'read', 'createdAt'
+                       ]) &&
+                       isValidActivityEvent(incoming()) &&
+                       exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&
+                       (request.auth.uid in get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.memberUids) &&
+                       (incoming().recipientUid in get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.memberUids);
+
+      allow update: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       isValidActivityEvent(incoming()) &&
+                       existing().recipientUid == request.auth.uid &&
+                       existing().read == false &&
+                       incoming().read == true &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isSignedIn() && isValidId(eventId) && existing().recipientUid == request.auth.uid;
+    }
+  }
+}

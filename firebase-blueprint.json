@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with owner-isolated PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID" },
+        "displayName": { "type": "string", "description": "User display name (1..80 chars)" },
+        "email": { "type": "string", "description": "Owner-private email address" },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "TaskGroup": {
+      "title": "TaskGroup",
+      "description": "Shared Duo (max 2) or Squad (max 20) team joined via invite code.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Group name (1..60 chars)" },
+        "type": { "type": "string", "enum": ["DUO", "SQUAD"], "description": "Duo or Squad type" },
+        "maxMembers": { "type": "integer", "description": "2 for DUO, 20 for SQUAD" },
+        "ownerId": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "memberUids": { "type": "array", "description": "Bounded list of member UIDs (1..maxMembers)" },
+        "memberNames": { "type": "object", "description": "Map of member UID to display name (non-PII)" },
+        "inviteCode": { "type": "string", "description": "Unique 6-12 char uppercase alphanumeric invite code" },
+        "lastUsedInviteCode": { "type": "string", "description": "Optional invite code verified during member join" },
+        "accentIndex": { "type": "integer", "description": "Group visual accent index (0..5)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["name", "type", "maxMembers", "ownerId", "memberUids", "memberNames", "inviteCode", "accentIndex", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Secret invite code lookup mapping code to group metadata for link-based joining.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "description": "Uppercase alphanumeric code matching document ID" },
+        "groupId": { "type": "string", "description": "Target TaskGroup document ID" },
+        "groupName": { "type": "string", "description": "Display name of target group" },
+        "groupType": { "type": "string", "enum": ["DUO", "SQUAD"] },
+        "maxMembers": { "type": "integer", "description": "2 for DUO, 20 for SQUAD" },
+        "ownerId": { "type": "string", "description": "Group owner UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["inviteCode", "groupId", "groupName", "groupType", "maxMembers", "ownerId", "createdAt"]
+    },
+    "SharedTask": {
+      "title": "SharedTask",
+      "description": "Single-assignee shared task with due time, refusal/reschedule controls, completion timestamp, and persistent overdue reminder settings.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "assignerId": { "type": "string" },
+        "assignerName": { "type": "string" },
+        "assigneeId": { "type": "string" },
+        "assigneeName": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "importance": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "category": { "type": "string", "enum": ["PRODUCTIVITY", "CHORES", "ERRANDS", "FITNESS", "STUDY", "PERSONAL"] },
+        "cadence": { "type": "string", "enum": ["ONCE", "DAILY", "WEEKLY"] },
+        "dueAt": { "type": "string", "format": "date-time" },
+        "allowRefusal": { "type": "boolean" },
+        "persistentOverdueEnabled": { "type": "boolean" },
+        "overdueIntervalMinutes": { "type": "integer" },
+        "overdueNudgeMessage": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REFUSED", "RESCHEDULE_PROPOSED"] },
+        "refusalReason": { "type": "string" },
+        "proposedDueAt": { "type": "string", "format": "date-time" },
+        "proposedReason": { "type": "string" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "lastNudgeAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "groupId", "groupName", "assignerId", "assignerName", "assigneeId", "assigneeName",
+        "title", "description", "importance", "category", "cadence", "dueAt",
+        "allowRefusal", "persistentOverdueEnabled", "overdueIntervalMinutes", "overdueNudgeMessage",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Real-time notification event delivered to a group member when tasks are assigned, completed, refused, rescheduled, or nudged.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "TASK_ASSIGNED", "TASK_COMPLETED", "TASK_REFUSED",
+            "RESCHEDULE_PROPOSED", "RESCHEDULE_APPROVED", "RESCHEDULE_DECLINED", "MANUAL_NUDGE"
+          ]
+        },
+        "message": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recipientUid", "actorUid", "actorName", "groupId", "groupName",
+        "taskId", "taskTitle", "eventType", "message", "read", "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profiles containing display name and private email."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/TaskGroup" },
+      "description": "Duo and Squad groups scoped to memberUids."
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Direct-lookup invite code records for joining a Duo or Squad via link."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/SharedTask" },
+      "description": "Single-assignee shared tasks readable by assigner and assignee."
+    },
+    "/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Real-time activity and notification alerts scoped to recipientUid."
+    }
+  }
+}
