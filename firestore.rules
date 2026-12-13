@@ -58,6 +58,7 @@ service cloud.firestore {
              data.memberNames.size() >= 1 &&
              data.memberNames.size() <= 20 &&
              isValidInviteCode(data.inviteCode) &&
+             (!('inviteRevoked' in data) || data.inviteRevoked is bool) &&
              (!('lastUsedInviteCode' in data) || data.lastUsedInviteCode == null || isValidInviteCode(data.lastUsedInviteCode)) &&
              data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 5 &&
              isValidTimestamp(data.createdAt) &&
@@ -89,6 +90,7 @@ service cloud.firestore {
              data.cadence in ['ONCE', 'DAILY', 'WEEKLY'] &&
              data.dueAt is timestamp &&
              data.allowRefusal is bool &&
+             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
              data.persistentOverdueEnabled is bool &&
              data.overdueIntervalMinutes is int && data.overdueIntervalMinutes >= 1 && data.overdueIntervalMinutes <= 1440 &&
              data.overdueNudgeMessage is string && data.overdueNudgeMessage.size() <= 160 &&
@@ -110,6 +112,8 @@ service cloud.firestore {
              data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
              isValidId(data.taskId) &&
              data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
+             (!('importance' in data) || data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT']) &&
+             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
              data.eventType in [
                'TASK_ASSIGNED',
                'TASK_COMPLETED',
@@ -148,7 +152,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    // --- 2. /groups/{groupId} (Duo & Squad Teams) ---
+    // --- 2. /groups/{groupId} (Duo & Squad Teams with Revocable Invites) ---
     match /groups/{groupId} {
       allow get: if isSignedIn() && isValidId(groupId) && (request.auth.uid in existing().memberUids);
       allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
@@ -162,7 +166,7 @@ service cloud.firestore {
                        incoming().memberNames[request.auth.uid].size() >= 1 &&
                        incoming().memberNames[request.auth.uid].size() <= 80 &&
                        incoming().keys().hasAll(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'accentIndex', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'accentIndex', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'inviteRevoked', 'accentIndex', 'createdAt', 'updatedAt']) &&
                        isValidTaskGroup(incoming()) &&
                        existsAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode));
 
@@ -172,18 +176,21 @@ service cloud.firestore {
                        incoming().ownerId == existing().ownerId &&
                        incoming().type == existing().type &&
                        incoming().maxMembers == existing().maxMembers &&
-                       incoming().inviteCode == existing().inviteCode &&
                        incoming().createdAt == existing().createdAt &&
                        (
                          // Action 1: Owner updates group name or accent
                          (
                            request.auth.uid == existing().ownerId &&
+                           incoming().inviteCode == existing().inviteCode &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'accentIndex', 'updatedAt'])
                          ) ||
-                         // Action 2: Authenticated user joins via valid inviteCode within Duo/Squad capacity
+                         // Action 2: Authenticated user joins via active, non-revoked inviteCode within capacity
                          (
                            !(request.auth.uid in existing().memberUids) &&
                            (request.auth.uid in incoming().memberUids) &&
+                           incoming().inviteCode == existing().inviteCode &&
+                           (!('inviteRevoked' in existing()) || existing().inviteRevoked == false) &&
+                           exists(/databases/$(database)/documents/invites/$(existing().inviteCode)) &&
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
                            incoming().memberUids.size() <= existing().maxMembers &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
@@ -199,10 +206,25 @@ service cloud.firestore {
                          (
                            (request.auth.uid in existing().memberUids) &&
                            request.auth.uid != existing().ownerId &&
+                           incoming().inviteCode == existing().inviteCode &&
                            !(request.auth.uid in incoming().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
                            existing().memberUids.hasAll(incoming().memberUids) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         ) ||
+                         // Action 4: Owner revokes the active invite link
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().inviteCode == existing().inviteCode &&
+                           incoming().inviteRevoked == true &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['inviteRevoked', 'updatedAt'])
+                         ) ||
+                         // Action 5: Owner generates / rotates a fresh invite link
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().inviteRevoked == false &&
+                           existsAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['inviteCode', 'inviteRevoked', 'updatedAt'])
                          )
                        );
 
@@ -251,7 +273,7 @@ service cloud.firestore {
                          'groupId', 'groupName', 'assignerId', 'assignerName',
                          'assigneeId', 'assigneeName', 'title', 'description',
                          'importance', 'category', 'cadence', 'dueAt',
-                         'allowRefusal', 'persistentOverdueEnabled',
+                         'allowRefusal', 'notifyImmediately', 'persistentOverdueEnabled',
                          'overdueIntervalMinutes', 'overdueNudgeMessage',
                          'status', 'createdAt', 'updatedAt'
                        ]) &&
@@ -319,7 +341,7 @@ service cloud.firestore {
                            (incoming().assigneeId in get(/databases/$(database)/documents/groups/$(existing().groupId)).data.memberUids) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'title', 'description', 'importance', 'category', 'cadence',
-                             'dueAt', 'allowRefusal', 'persistentOverdueEnabled',
+                             'dueAt', 'allowRefusal', 'notifyImmediately', 'persistentOverdueEnabled',
                              'overdueIntervalMinutes', 'overdueNudgeMessage',
                              'assigneeId', 'assigneeName', 'status',
                              'refusalReason', 'proposedDueAt', 'proposedReason', 'updatedAt'
@@ -327,7 +349,9 @@ service cloud.firestore {
                          )
                        );
 
-      allow delete: if isSignedIn() && isValidId(taskId) && existing().assignerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(taskId) &&
+                       (existing().assignerId == request.auth.uid ||
+                        (existing().assigneeId == request.auth.uid && existing().status in ['COMPLETED', 'REFUSED']));
     }
 
     // --- 5. /activity/{eventId} (Real-Time Alerts & Completion Logs) ---
@@ -345,7 +369,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
-                         'taskId', 'taskTitle', 'eventType', 'message', 'read', 'createdAt'
+                         'taskId', 'taskTitle', 'importance', 'notifyImmediately',
+                         'eventType', 'message', 'read', 'createdAt'
                        ]) &&
                        isValidActivityEvent(incoming()) &&
                        exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&

@@ -416,11 +416,16 @@ fun TaskDetailSheet(
                     DetailRow("Team", task.groupName)
                     DetailRow("Assigned By", task.assignerName)
                     DetailRow("Assigned To", task.assigneeName)
+                    DetailRow("Assigned On", RelayFormatters.formatDateTime(task.createdAt))
                     DetailRow("Status", status.label)
                     DetailRow("Due Time", RelayFormatters.formatDateTime(task.dueAt))
                     if (status != TaskStatus.COMPLETED) {
                         DetailRow("Countdown", RelayFormatters.formatDueRelative(task.dueMillis(), nowMillis))
                     }
+                    DetailRow(
+                        "Delivery Alert",
+                        if (task.notifyImmediately) "Immediate lockscreen alert" else "Quiet assignment (no alert)"
+                    )
                     DetailRow(
                         "Refusal / Reschedule",
                         if (task.allowRefusal) "Allowed by assigner" else "Mandatory (locked)"
@@ -484,12 +489,14 @@ fun TaskDetailSheet(
                 }
             }
 
-            if (isAssigner) {
+            val canDeleteTask = isAssigner ||
+                (isAssignee && (status == TaskStatus.COMPLETED || status == TaskStatus.REFUSED))
+            if (isAssigner || canDeleteTask) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED) {
+                    if (isAssigner && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)) {
                         FilledTonalButton(
                             onClick = {
                                 onNudgeNow()
@@ -503,18 +510,20 @@ fun TaskDetailSheet(
                             Text("Nudge Now")
                         }
                     }
-                    OutlinedButton(
-                        onClick = onDelete,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("delete_task_button")
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Delete")
+                    if (canDeleteTask) {
+                        OutlinedButton(
+                            onClick = onDelete,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("delete_task_button")
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete")
+                        }
                     }
                 }
             }

@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,19 +19,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,6 +60,11 @@ import com.example.data.model.TaskGroup
 import com.example.data.model.TaskStatus
 import com.example.data.model.UiState
 import com.example.ui.components.ExpressiveTaskCard
+import com.example.ui.components.RelayChip
+import com.example.ui.components.RelayPrimaryButton
+import com.example.ui.components.SwipeToDeleteContainer
+import com.example.ui.components.liquidGlassSurface
+import com.example.ui.theme.LocalAppAppearance
 import com.example.ui.theme.MonoFontFamily
 
 private enum class TaskFilter(val label: String) {
@@ -70,13 +78,18 @@ private enum class TaskFilter(val label: String) {
 fun InboxScreen(
     tasksState: UiState<List<SharedTask>>,
     groups: List<TaskGroup>,
+    currentUserId: String,
     nowMillis: Long,
     onTaskClick: (SharedTask) -> Unit,
     onCompleteTask: (SharedTask) -> Unit,
     onRespondTask: (SharedTask) -> Unit,
+    onDeleteTask: (SharedTask) -> Unit,
     onCreateGroupClick: () -> Unit,
-    onAssignTaskClick: () -> Unit
+    onAssignTaskClick: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     var selectedFilter by rememberSaveable { mutableStateOf(TaskFilter.ACTIVE) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -107,57 +120,98 @@ fun InboxScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 118.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Upgraded Home Hero Dashboard
                 item(key = "inbox_hero") {
                     ExpressiveHeroSummary(
                         headline = if (overdueCount > 0) "$overdueCount overdue" else "$activeCount to relay",
                         subline = if (overdueCount > 0) {
-                            "Check off overdue items to stop persistent reminders."
+                            "Check off overdue items to silence persistent reminders."
                         } else if (activeCount == 0) {
-                            "All caught up! Your Duos and Squads are in sync."
+                            "All caught up across ${groups.size} team${if (groups.size == 1) "" else "s"}!"
                         } else {
                             "Tap the check circle to send your exact completion time."
                         },
                         leftMetricLabel = "Active",
                         leftMetricValue = activeCount.toString(),
-                        rightMetricLabel = "Completed",
+                        rightMetricLabel = "Done",
                         rightMetricValue = completedCount.toString(),
                         highlightAlert = overdueCount > 0
                     )
                 }
 
+                // Modern Bento Quick Actions Bar (History, Teams, Theme/MIUI)
+                item(key = "home_bento_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HomeBentoTile(
+                            icon = Icons.Rounded.History,
+                            title = "History",
+                            subtitle = "${allTasks.size} logged",
+                            onClick = onOpenHistory,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_open_history_tile")
+                        )
+                        HomeBentoTile(
+                            icon = Icons.Rounded.Groups,
+                            title = "Teams",
+                            subtitle = "${groups.size} active",
+                            onClick = onCreateGroupClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_teams_tile")
+                        )
+                        HomeBentoTile(
+                            icon = Icons.Rounded.Palette,
+                            title = if (appearance.isMiui) "MIUI UI" else "Theme",
+                            subtitle = if (appearance.glassyNavBar) "Glassy" else appearance.themeMode.label,
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_open_settings_tile")
+                        )
+                    }
+                }
+
+                // Modernized Filter Chips (MIUI soft translucent pills vs M3 Expressive)
                 item(key = "inbox_filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(TaskFilter.entries) { filter ->
-                                FilterChip(
+                                val badgeSuffix = when (filter) {
+                                    TaskFilter.ACTIVE -> if (activeCount > 0) " ($activeCount)" else ""
+                                    TaskFilter.OVERDUE -> if (overdueCount > 0) " ($overdueCount)" else ""
+                                    TaskFilter.COMPLETED -> if (completedCount > 0) " ($completedCount)" else ""
+                                    TaskFilter.ALL -> ""
+                                }
+                                RelayChip(
                                     selected = selectedFilter == filter,
                                     onClick = { selectedFilter = filter },
-                                    label = { Text(filter.label) },
-                                    shape = CircleShape,
+                                    label = "${filter.label}$badgeSuffix",
                                     modifier = Modifier.testTag("inbox_filter_${filter.name.lowercase()}")
                                 )
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item {
-                                FilterChip(
+                                RelayChip(
                                     selected = selectedCategory == null,
                                     onClick = { selectedCategory = null },
-                                    label = { Text("All Categories") },
-                                    shape = CircleShape
+                                    label = "All Categories"
                                 )
                             }
                             items(TaskCategory.entries) { category ->
-                                FilterChip(
+                                RelayChip(
                                     selected = selectedCategory == category.name,
                                     onClick = {
                                         selectedCategory = if (selectedCategory == category.name) null else category.name
                                     },
-                                    label = { Text(category.label) },
-                                    shape = CircleShape
+                                    label = category.label
                                 )
                             }
                         }
@@ -171,7 +225,7 @@ fun InboxScreen(
                             subtitle = if (groups.isEmpty()) {
                                 "Start a Duo with a partner or a Squad with your team, share your invite link, and assign your first task."
                             } else {
-                                "Tasks assigned to you will appear here instantly with due countdowns and alerts."
+                                "Tasks assigned to you appear here with live due countdowns and lockscreen alerts."
                             },
                             buttonLabel = if (groups.isEmpty()) "Create Duo or Squad" else "Assign a Task",
                             onButtonClick = if (groups.isEmpty()) onCreateGroupClick else onAssignTaskClick
@@ -179,19 +233,99 @@ fun InboxScreen(
                     }
                 } else {
                     items(filtered, key = { it.id }) { task ->
-                        ExpressiveTaskCard(
-                            task = task,
-                            isAssigneeView = true,
-                            nowMillis = nowMillis,
-                            onCardClick = { onTaskClick(task) },
-                            onComplete = { onCompleteTask(task) },
-                            onRespond = if (task.allowRefusal) {
-                                { onRespondTask(task) }
-                            } else null
-                        )
+                        val status = task.statusEnum()
+                        val canDelete = task.assignerId == currentUserId ||
+                            status == TaskStatus.COMPLETED ||
+                            status == TaskStatus.REFUSED
+
+                        SwipeToDeleteContainer(
+                            enabled = canDelete,
+                            onDelete = { onDeleteTask(task) }
+                        ) {
+                            ExpressiveTaskCard(
+                                task = task,
+                                isAssigneeView = true,
+                                nowMillis = nowMillis,
+                                onCardClick = { onTaskClick(task) },
+                                onComplete = { onCompleteTask(task) },
+                                onRespond = if (task.allowRefusal) {
+                                    { onRespondTask(task) }
+                                } else null,
+                                onDelete = if (canDelete) {
+                                    { onDeleteTask(task) }
+                                } else null
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeBentoTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val appearance = LocalAppAppearance.current
+    val shape = RoundedCornerShape(if (appearance.isMiui) 18.dp else 22.dp)
+    val content: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(if (appearance.isMiui) 10.dp else 12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+
+    if (appearance.liquidGlassEnabled && !appearance.isMiui) {
+        Box(
+            modifier = modifier
+                .liquidGlassSurface(shape = shape, elevation = 8.dp, tintAlpha = 0.42f)
+                .clickable(onClick = onClick)
+        ) {
+            content()
+        }
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = shape,
+            border = if (appearance.isMiui) BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+            tonalElevation = if (appearance.isMiui) 0.dp else 1.dp,
+            modifier = modifier
+                .clip(shape)
+                .clickable(onClick = onClick)
+        ) {
+            content()
         }
     }
 }
@@ -207,9 +341,11 @@ fun SentScreen(
     onNudgeNow: (SharedTask) -> Unit,
     onReassignTask: (SharedTask) -> Unit,
     onQueueNextCycle: (SharedTask) -> Unit,
+    onDeleteTask: (SharedTask) -> Unit,
     onAssignTaskClick: () -> Unit,
     onCreateGroupClick: () -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     var selectedFilter by rememberSaveable { mutableStateOf(TaskFilter.ALL) }
 
     when (tasksState) {
@@ -235,7 +371,7 @@ fun SentScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 118.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item(key = "sent_hero") {
@@ -245,7 +381,7 @@ fun SentScreen(
                         subline = if (proposalCount > 0) {
                             "A teammate proposed a new due time—approve or keep the original."
                         } else {
-                            "Monitor completion timestamps, send instant nudges, or reassign refused tasks."
+                            "Swipe left on any task to delete it, send nudges, or monitor exact completion times."
                         },
                         leftMetricLabel = "Overdue",
                         leftMetricValue = overdueCount.toString(),
@@ -258,11 +394,10 @@ fun SentScreen(
                 item(key = "sent_filters") {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(TaskFilter.entries) { filter ->
-                            FilterChip(
+                            RelayChip(
                                 selected = selectedFilter == filter,
                                 onClick = { selectedFilter = filter },
-                                label = { Text(filter.label) },
-                                shape = CircleShape,
+                                label = filter.label,
                                 modifier = Modifier.testTag("sent_filter_${filter.name.lowercase()}")
                             )
                         }
@@ -284,17 +419,23 @@ fun SentScreen(
                     }
                 } else {
                     items(filtered, key = { it.id }) { task ->
-                        ExpressiveTaskCard(
-                            task = task,
-                            isAssigneeView = false,
-                            nowMillis = nowMillis,
-                            onCardClick = { onTaskClick(task) },
-                            onApproveReschedule = { onApproveReschedule(task) },
-                            onDeclineReschedule = { onDeclineReschedule(task) },
-                            onNudgeNow = { onNudgeNow(task) },
-                            onReassign = { onReassignTask(task) },
-                            onQueueNextCycle = { onQueueNextCycle(task) }
-                        )
+                        SwipeToDeleteContainer(
+                            enabled = true,
+                            onDelete = { onDeleteTask(task) }
+                        ) {
+                            ExpressiveTaskCard(
+                                task = task,
+                                isAssigneeView = false,
+                                nowMillis = nowMillis,
+                                onCardClick = { onTaskClick(task) },
+                                onApproveReschedule = { onApproveReschedule(task) },
+                                onDeclineReschedule = { onDeclineReschedule(task) },
+                                onNudgeNow = { onNudgeNow(task) },
+                                onReassign = { onReassignTask(task) },
+                                onQueueNextCycle = { onQueueNextCycle(task) },
+                                onDelete = { onDeleteTask(task) }
+                            )
+                        }
                     }
                 }
             }
@@ -312,6 +453,7 @@ fun ExpressiveHeroSummary(
     rightMetricValue: String,
     highlightAlert: Boolean
 ) {
+    val appearance = LocalAppAppearance.current
     val startColor = if (highlightAlert) {
         MaterialTheme.colorScheme.tertiaryContainer
     } else {
@@ -331,9 +473,9 @@ fun ExpressiveHeroSummary(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
+            .clip(RoundedCornerShape(appearance.heroCornerRadius))
             .background(Brush.linearGradient(listOf(startColor, endColor)))
-            .padding(22.dp)
+            .padding(20.dp)
     ) {
         Column {
             Row(
@@ -358,7 +500,7 @@ fun ExpressiveHeroSummary(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(if (appearance.isMiui) 14.dp else 18.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -373,15 +515,14 @@ fun ExpressiveHeroSummary(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Asymmetric split stat pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.weight(1.25f)
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(if (appearance.isMiui) 14.dp else 20.dp),
+                    modifier = Modifier.weight(1.2f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -404,8 +545,8 @@ fun ExpressiveHeroSummary(
                     }
                 }
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(if (appearance.isMiui) 14.dp else 20.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Row(
@@ -440,9 +581,11 @@ fun ExpressiveEmptyCard(
     buttonLabel: String,
     onButtonClick: () -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(32.dp),
+        shape = RoundedCornerShape(appearance.heroCornerRadius),
+        border = if (appearance.isMiui) BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -455,7 +598,7 @@ fun ExpressiveEmptyCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(170.dp)
-                    .clip(RoundedCornerShape(24.dp)),
+                    .clip(RoundedCornerShape(if (appearance.isMiui) 16.dp else 24.dp)),
                 contentScale = ContentScale.Crop
             )
             Spacer(modifier = Modifier.height(18.dp))
@@ -473,9 +616,8 @@ fun ExpressiveEmptyCard(
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(18.dp))
-            Button(
+            RelayPrimaryButton(
                 onClick = onButtonClick,
-                shape = CircleShape,
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("empty_state_cta")
@@ -508,6 +650,7 @@ fun LoadingStateBox(label: String) {
 
 @Composable
 fun ErrorStateBox(message: String) {
+    val appearance = LocalAppAppearance.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -516,7 +659,7 @@ fun ErrorStateBox(message: String) {
     ) {
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(appearance.cardCornerRadius),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(

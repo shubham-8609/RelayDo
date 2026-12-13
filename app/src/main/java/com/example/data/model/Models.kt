@@ -107,6 +107,7 @@ data class TaskGroup(
     val memberUids: List<String> = emptyList(),
     val memberNames: Map<String, String> = emptyMap(),
     val inviteCode: String = "",
+    val inviteRevoked: Boolean = false,
     val lastUsedInviteCode: String? = null,
     val accentIndex: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -152,6 +153,7 @@ data class SharedTask(
     val cadence: String = TaskCadence.ONCE.name,
     val dueAt: Timestamp? = null,
     val allowRefusal: Boolean = true,
+    val notifyImmediately: Boolean = true,
     val persistentOverdueEnabled: Boolean = false,
     val overdueIntervalMinutes: Long = 15L,
     val overdueNudgeMessage: String = "",
@@ -188,12 +190,15 @@ data class ActivityEvent(
     val groupName: String = "",
     val taskId: String = "",
     val taskTitle: String = "",
+    val importance: String = TaskImportance.MEDIUM.name,
+    val notifyImmediately: Boolean = true,
     val eventType: String = ActivityEventType.TASK_ASSIGNED.name,
     val message: String = "",
     val read: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun typeEnum(): ActivityEventType = ActivityEventType.fromRaw(eventType)
+    fun importanceEnum(): TaskImportance = TaskImportance.fromRaw(importance)
 }
 
 sealed interface UiState<out T> {

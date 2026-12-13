@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,12 +28,14 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoNotDisturbAlt
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
@@ -41,12 +45,17 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Workspaces
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -66,6 +75,7 @@ import com.example.data.model.TaskCadence
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskImportance
 import com.example.data.model.TaskStatus
+import com.example.ui.theme.LocalAppAppearance
 import com.example.ui.theme.MonoFontFamily
 
 fun categoryIcon(category: TaskCategory): ImageVector = when (category) {
@@ -75,6 +85,64 @@ fun categoryIcon(category: TaskCategory): ImageVector = when (category) {
     TaskCategory.FITNESS -> Icons.Rounded.FitnessCenter
     TaskCategory.STUDY -> Icons.Rounded.School
     TaskCategory.PERSONAL -> Icons.Rounded.Person
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToDeleteContainer(
+    enabled: Boolean = true,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    if (!enabled) {
+        Box(modifier = modifier) { content() }
+        return
+    }
+    val appearance = LocalAppAppearance.current
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onDelete()
+                true
+            } else {
+                false
+            }
+        }
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        modifier = modifier,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(appearance.cardCornerRadius))
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete item",
+                        tint = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        },
+        content = { content() }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,8 +158,11 @@ fun ExpressiveTaskCard(
     onDeclineReschedule: (() -> Unit)? = null,
     onNudgeNow: (() -> Unit)? = null,
     onQueueNextCycle: (() -> Unit)? = null,
-    onReassign: (() -> Unit)? = null
+    onReassign: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
+    val appearance = LocalAppAppearance.current
+    val cardShape = RoundedCornerShape(appearance.cardCornerRadius)
     val status = task.statusEnum()
     val importance = task.importanceEnum()
     val category = task.categoryEnum()
@@ -101,6 +172,9 @@ fun ExpressiveTaskCard(
 
     val containerColor by animateColorAsState(
         targetValue = when {
+            appearance.isMiui && completed -> MaterialTheme.colorScheme.surfaceContainerLow
+            appearance.isMiui && overdue -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+            appearance.isMiui -> MaterialTheme.colorScheme.surfaceContainerLow
             completed -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
             status == TaskStatus.REFUSED -> MaterialTheme.colorScheme.surfaceContainerHigh
             overdue -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
@@ -116,16 +190,13 @@ fun ExpressiveTaskCard(
         label = "checkScale"
     )
 
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(28.dp),
-        tonalElevation = if (completed) 0.dp else 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .clickable(onClick = onCardClick)
-            .testTag("task_card_${task.id}")
-    ) {
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .clip(cardShape)
+        .clickable(onClick = onCardClick)
+        .testTag("task_card_${task.id}")
+
+    val cardInner: @Composable () -> Unit = {
         Column(modifier = Modifier.padding(18.dp)) {
             // Top Row: Importance + Category + Cadence + Status
             Row(
@@ -155,52 +226,59 @@ fun ExpressiveTaskCard(
                     }
                 }
 
-                // Group pill on right
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    shape = CircleShape
+                // Group pill + optional delete icon on right
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = task.groupName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        shape = appearance.chipShape
+                    ) {
+                        Text(
+                            text = task.groupName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("quick_delete_task_${task.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete task",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Main Title + Quick Check Circle (for Assignee)
+            // Main Title + Quick Check Circle (Authentic MIUI circle vs Expressive check)
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (isAssigneeView && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED || completed)) {
-                    Box(
+                    RelayCheckCircle(
+                        checked = completed,
+                        onClick = if (!completed && onComplete != null) onComplete else null,
+                        contentDescription = if (completed) "Task completed" else "Mark task completed",
                         modifier = Modifier
                             .scale(checkScale)
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (completed) MaterialTheme.colorScheme.secondary
-                                else MaterialTheme.colorScheme.primaryContainer
-                            )
-                            .clickable(enabled = !completed && onComplete != null) { onComplete?.invoke() }
-                            .testTag("complete_task_button_${task.id}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (completed) Icons.Rounded.Check else Icons.Rounded.CheckCircle,
-                            contentDescription = if (completed) "Task completed" else "Mark task completed",
-                            tint = if (completed) MaterialTheme.colorScheme.onSecondary
-                            else MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                            .testTag("complete_task_button_${task.id}")
+                    )
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -294,6 +372,15 @@ fun ExpressiveTaskCard(
                     SmallIconPill(
                         icon = Icons.Rounded.Lock,
                         text = "Mandatory",
+                        container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        content = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (!task.notifyImmediately) {
+                    SmallIconPill(
+                        icon = Icons.Rounded.NotificationsOff,
+                        text = "Quiet",
                         container = MaterialTheme.colorScheme.surfaceContainerHighest,
                         content = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -433,9 +520,8 @@ fun ExpressiveTaskCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (onComplete != null) {
-                        Button(
+                        RelayPrimaryButton(
                             onClick = onComplete,
-                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("action_complete_${task.id}")
@@ -446,9 +532,8 @@ fun ExpressiveTaskCard(
                         }
                     }
                     if (task.allowRefusal && onRespond != null) {
-                        FilledTonalButton(
+                        RelayTonalButton(
                             onClick = onRespond,
-                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("action_respond_${task.id}")
@@ -471,17 +556,14 @@ fun ExpressiveTaskCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (showNudge) {
-                            FilledTonalButton(
+                            RelayTonalButton(
                                 onClick = onNudgeNow!!,
-                                shape = CircleShape,
                                 colors = if (overdue) {
                                     ButtonDefaults.filledTonalButtonColors(
                                         containerColor = MaterialTheme.colorScheme.error,
                                         contentColor = MaterialTheme.colorScheme.onError
                                     )
-                                } else {
-                                    ButtonDefaults.filledTonalButtonColors()
-                                },
+                                } else null,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("nudge_now_${task.id}")
@@ -492,9 +574,8 @@ fun ExpressiveTaskCard(
                             }
                         }
                         if (showReassign) {
-                            Button(
+                            RelayPrimaryButton(
                                 onClick = onReassign!!,
-                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("reassign_${task.id}")
@@ -505,9 +586,8 @@ fun ExpressiveTaskCard(
                             }
                         }
                         if (showNextCycle) {
-                            FilledTonalButton(
+                            RelayTonalButton(
                                 onClick = onQueueNextCycle!!,
-                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("next_cycle_${task.id}")
@@ -520,6 +600,30 @@ fun ExpressiveTaskCard(
                     }
                 }
             }
+        }
+    }
+
+    if (appearance.liquidGlassEnabled && !appearance.isMiui && !overdue && !completed) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassSurface(shape = cardShape, elevation = 10.dp, tintAlpha = 0.42f)
+                .clickable(onClick = onCardClick)
+                .testTag("task_card_${task.id}")
+        ) {
+            cardInner()
+        }
+    } else {
+        Surface(
+            color = containerColor,
+            shape = cardShape,
+            border = if (appearance.isMiui) {
+                BorderStroke(0.75.dp, if (overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant)
+            } else null,
+            tonalElevation = if (appearance.isMiui || completed) 0.dp else 2.dp,
+            modifier = cardModifier
+        ) {
+            cardInner()
         }
     }
 }
@@ -547,9 +651,10 @@ fun SmallIconPill(
     container: Color,
     content: Color
 ) {
+    val appearance = LocalAppAppearance.current
     Surface(
         color = container,
-        shape = CircleShape
+        shape = appearance.chipShape
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),

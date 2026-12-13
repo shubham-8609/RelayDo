@@ -16,7 +16,7 @@
     },
     "TaskGroup": {
       "title": "TaskGroup",
-      "description": "Shared Duo (max 2) or Squad (max 20) team joined via invite code.",
+      "description": "Shared Duo (max 2) or Squad (max 20) team joined via revocable invite code.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "description": "Group name (1..60 chars)" },
@@ -26,6 +26,7 @@
         "memberUids": { "type": "array", "description": "Bounded list of member UIDs (1..maxMembers)" },
         "memberNames": { "type": "object", "description": "Map of member UID to display name (non-PII)" },
         "inviteCode": { "type": "string", "description": "Unique 6-12 char uppercase alphanumeric invite code" },
+        "inviteRevoked": { "type": "boolean", "description": "True when owner revoked the active invite link" },
         "lastUsedInviteCode": { "type": "string", "description": "Optional invite code verified during member join" },
         "accentIndex": { "type": "integer", "description": "Group visual accent index (0..5)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
@@ -50,7 +51,7 @@
     },
     "SharedTask": {
       "title": "SharedTask",
-      "description": "Single-assignee shared task with due time, refusal/reschedule controls, completion timestamp, and persistent overdue reminder settings.",
+      "description": "Single-assignee shared task with due time, silent/immediate notification toggle, refusal/reschedule controls, completion timestamp, and persistent overdue reminder settings.",
       "type": "object",
       "properties": {
         "groupId": { "type": "string" },
@@ -66,6 +67,7 @@
         "cadence": { "type": "string", "enum": ["ONCE", "DAILY", "WEEKLY"] },
         "dueAt": { "type": "string", "format": "date-time" },
         "allowRefusal": { "type": "boolean" },
+        "notifyImmediately": { "type": "boolean" },
         "persistentOverdueEnabled": { "type": "boolean" },
         "overdueIntervalMinutes": { "type": "integer" },
         "overdueNudgeMessage": { "type": "string" },
@@ -87,7 +89,7 @@
     },
     "ActivityEvent": {
       "title": "ActivityEvent",
-      "description": "Real-time notification event delivered to a group member when tasks are assigned, completed, refused, rescheduled, or nudged.",
+      "description": "Real-time notification event delivered to a group member with importance badge and silent/immediate flag.",
       "type": "object",
       "properties": {
         "recipientUid": { "type": "string" },
@@ -97,6 +99,8 @@
         "groupName": { "type": "string" },
         "taskId": { "type": "string" },
         "taskTitle": { "type": "string" },
+        "importance": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "notifyImmediately": { "type": "boolean" },
         "eventType": {
           "type": "string",
           "enum": [
@@ -121,7 +125,7 @@
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/TaskGroup" },
-      "description": "Duo and Squad groups scoped to memberUids."
+      "description": "Duo and Squad groups scoped to memberUids with revocable invite links."
     },
     "/invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/GroupInvite" },

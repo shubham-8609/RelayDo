@@ -429,4 +429,111 @@ test("Activity: group member can emit alert to teammate; recipient reads & marks
   await assertSucceeds(
     bobDb.collection("activity").doc("evt_1").update({ read: true })
   );
+  // Recipient can delete own notification
+  await assertSucceeds(bobDb.collection("activity").doc("evt_1").delete());
 });
+
+test("Groups: owner can revoke invite link blocking joins, and rotate to a fresh link", async () => {
+  await seedGroupWithMembers("grp_rev", "OLD123", "SQUAD", [ALICE_UID], {
+    [ALICE_UID]: "Alice",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Owner revokes link atomically
+  const revokeBatch = aliceDb.batch();
+  revokeBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
+    inviteRevoked: true,
+    updatedAt: pastDate(2000),
+  });
+  revokeBatch.delete(aliceDb.collection("invites").doc("OLD123"));
+  await assertSucceeds(revokeBatch.commit());
+
+  // Bob cannot join using revoked invite
+  await assertFails(
+    bobDb.collection("groups").doc("grp_rev").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastUsedInviteCode: "OLD123",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Owner rotates to a fresh invite code
+  const rotateBatch = aliceDb.batch();
+  rotateBatch.set(aliceDb.collection("invites").doc("NEW789"), {
+    inviteCode: "NEW789",
+    groupId: "grp_rev",
+    groupName: "Launch Squad",
+    groupType: "SQUAD",
+    maxMembers: 20,
+    ownerId: ALICE_UID,
+    createdAt: pastDate(900),
+  });
+  rotateBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
+    inviteCode: "NEW789",
+    inviteRevoked: false,
+    updatedAt: pastDate(900),
+  });
+  await assertSucceeds(rotateBatch.commit());
+
+  // Now Bob can join using NEW789
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_rev").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastUsedInviteCode: "NEW789",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Tasks: silent notifyImmediately=false assignment and assignee deletion of completed task", async () => {
+  await seedGroupWithMembers("grp_sil", "SIL123", "DUO", [ALICE_UID, BOB_UID], {
+    [ALICE_UID]: "Alice",
+    [BOB_UID]: "Bob",
+  });
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_silent").set({
+      groupId: "grp_sil",
+      groupName: "Study Duo",
+      assignerId: ALICE_UID,
+      assignerName: "Alice",
+      assigneeId: BOB_UID,
+      assigneeName: "Bob",
+      title: "Quiet note review",
+      description: "",
+      importance: "LOW",
+      category: "STUDY",
+      cadence: "ONCE",
+      dueAt: futureDate(7200000),
+      allowRefusal: true,
+      notifyImmediately: false,
+      persistentOverdueEnabled: false,
+      overdueIntervalMinutes: 15,
+      overdueNudgeMessage: "",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Assignee cannot delete while PENDING
+  await assertFails(bobDb.collection("tasks").doc("task_silent").delete());
+
+  // Assignee completes, then can delete completed task
+  await assertSucceeds(
+    bobDb.collection("tasks").doc("task_silent").update({
+      status: "COMPLETED",
+      completedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(bobDb.collection("tasks").doc("task_silent").delete());
+});
+

@@ -256,6 +256,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "memberUids" to listOf(uid),
                 "memberNames" to mapOf(uid to displayName),
                 "inviteCode" to inviteCode,
+                "inviteRevoked" to false,
                 "accentIndex" to safeAccent,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -286,6 +287,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                     memberUids = listOf(uid),
                     memberNames = mapOf(uid to displayName),
                     inviteCode = inviteCode,
+                    inviteRevoked = false,
                     accentIndex = safeAccent.toLong()
                 )
             )
@@ -293,6 +295,79 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeInviteLink(group: TaskGroup): Result<Unit> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            require(group.ownerId == uid) { "Only the group creator can revoke the invite link." }
+            val groupRef = db.collection("groups").document(group.id)
+            val inviteRef = db.collection("invites").document(group.inviteCode)
+
+            db.runBatch { batch ->
+                batch.update(
+                    groupRef,
+                    mapOf(
+                        "inviteRevoked" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (group.inviteCode.isNotBlank()) {
+                    batch.delete(inviteRef)
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun regenerateInviteLink(group: TaskGroup): Result<String> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            require(group.ownerId == uid) { "Only the group creator can generate a new invite link." }
+            val newCode = generateInviteCode()
+            val groupRef = db.collection("groups").document(group.id)
+            val oldInviteRef = group.inviteCode.takeIf { it.isNotBlank() && !group.inviteRevoked }
+                ?.let { db.collection("invites").document(it) }
+            val newInviteRef = db.collection("invites").document(newCode)
+
+            val invitePayload = mapOf(
+                "inviteCode" to newCode,
+                "groupId" to group.id,
+                "groupName" to group.name.take(60),
+                "groupType" to group.type,
+                "maxMembers" to group.maxMembersInt(),
+                "ownerId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+
+            db.runBatch { batch ->
+                if (oldInviteRef != null && group.inviteCode != newCode) {
+                    batch.delete(oldInviteRef)
+                }
+                batch.set(newInviteRef, invitePayload)
+                batch.update(
+                    groupRef,
+                    mapOf(
+                        "inviteCode" to newCode,
+                        "inviteRevoked" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(newCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -307,7 +382,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
             requireUserId()
             val snapshot = db.collection("invites").document(code).get().await()
             if (!snapshot.exists()) {
-                return Result.failure(IllegalArgumentException("Invite code '$code' was not found."))
+                return Result.failure(IllegalArgumentException("Invite code '$code' was not found or has been revoked."))
             }
             val invite = snapshot.toObject(GroupInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: return Result.failure(IllegalStateException("Invite details could not be read."))
@@ -342,7 +417,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
             val friendly = if (e is FirebaseFirestoreException &&
                 e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
             ) {
-                IllegalStateException("Could not join ${invite.groupName}. This ${invite.typeEnum().label} may already be full or you are already a member.")
+                IllegalStateException("Could not join ${invite.groupName}. This ${invite.typeEnum().label} may be full, revoked, or you are already a member.")
             } else {
                 e
             }
@@ -381,6 +456,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         cadence: TaskCadence,
         dueAtMillis: Long,
         allowRefusal: Boolean,
+        notifyImmediately: Boolean,
         persistentOverdueEnabled: Boolean,
         overdueIntervalMinutes: Int,
         overdueNudgeMessage: String
@@ -416,6 +492,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "cadence" to cadence.name,
                 "dueAt" to dueTs,
                 "allowRefusal" to allowRefusal,
+                "notifyImmediately" to notifyImmediately,
                 "persistentOverdueEnabled" to persistentOverdueEnabled,
                 "overdueIntervalMinutes" to safeInterval,
                 "overdueNudgeMessage" to cleanNudgeMsg,
@@ -426,6 +503,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
 
             val activityRef = db.collection("activity").document()
             val dueLabel = RelayFormatters.formatDateTimeMillis(dueAtMillis)
+            val quietPrefix = if (notifyImmediately) "" else "[Quiet] "
             val activityPayload = mapOf(
                 "recipientUid" to assigneeId,
                 "actorUid" to uid,
@@ -434,8 +512,10 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to group.name.take(60),
                 "taskId" to taskRef.id,
                 "taskTitle" to cleanTitle,
+                "importance" to importance.name,
+                "notifyImmediately" to notifyImmediately,
                 "eventType" to ActivityEventType.TASK_ASSIGNED.name,
-                "message" to "$assignerName assigned \"$cleanTitle\" (${importance.label}) • Due $dueLabel".take(240),
+                "message" to "$quietPrefix$assignerName assigned \"$cleanTitle\" (${importance.label}) • Due $dueLabel".take(240),
                 "read" to false,
                 "createdAt" to FieldValue.serverTimestamp()
             )
@@ -472,6 +552,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to task.groupName.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to ActivityEventType.TASK_COMPLETED.name,
                 "message" to "$actorName completed \"${task.title}\" at $nowTimeLabel".take(240),
                 "read" to false,
@@ -518,6 +600,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to task.groupName.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to ActivityEventType.TASK_REFUSED.name,
                 "message" to "$actorName refused \"${task.title}\".$detail".take(240),
                 "read" to false,
@@ -570,6 +654,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to task.groupName.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to ActivityEventType.RESCHEDULE_PROPOSED.name,
                 "message" to "$actorName suggested $proposedLabel for \"${task.title}\"$noteSuffix".take(240),
                 "read" to false,
@@ -623,6 +709,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to task.groupName.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to eventType.name,
                 "message" to msg.take(240),
                 "read" to false,
@@ -670,6 +758,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to task.groupName.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to ActivityEventType.MANUAL_NUDGE.name,
                 "message" to "$actorName nudged you on \"${task.title}\": $customNote".take(240),
                 "read" to false,
@@ -720,6 +810,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
                 "groupName" to group.name.take(60),
                 "taskId" to task.id,
                 "taskTitle" to task.title.take(120),
+                "importance" to task.importanceEnum().name,
+                "notifyImmediately" to true,
                 "eventType" to ActivityEventType.TASK_ASSIGNED.name,
                 "message" to "$actorName assigned \"${task.title}\" to you • Due ${RelayFormatters.formatDateTimeMillis(newDueAtMillis)}".take(240),
                 "read" to false,
@@ -795,6 +887,76 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "activity")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteActivityEvent(eventId: String): Result<Unit> {
+        val path = "activity/$eventId"
+        return try {
+            requireUserId()
+            db.collection("activity").document(eventId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllActivity(events: List<ActivityEvent>): Result<Unit> {
+        val deletable = events.filter { it.id.isNotBlank() }
+        if (deletable.isEmpty()) return Result.success(Unit)
+        return try {
+            requireUserId()
+            db.runBatch { batch ->
+                deletable.take(400).forEach { event ->
+                    batch.delete(db.collection("activity").document(event.id))
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "activity")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUnreadActivitySnapshot(): Result<List<ActivityEvent>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) return Result.success(emptyList())
+        return try {
+            val snap = db.collection("activity")
+                .whereEqualTo("recipientUid", uid)
+                .get()
+                .await()
+            val unread = snap.toObjects(ActivityEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { !it.read }
+            Result.success(unread)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "activity")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAssignedTasksSnapshot(): Result<List<SharedTask>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) return Result.success(emptyList())
+        return try {
+            val snap = db.collection("tasks")
+                .whereEqualTo("assigneeId", uid)
+                .get()
+                .await()
+            val tasks = snap.toObjects(SharedTask::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(tasks)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "tasks")
             Result.failure(e)
         }
     }

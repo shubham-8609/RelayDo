@@ -14,6 +14,7 @@ import com.example.data.model.TaskCategory
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskImportance
 import com.example.data.model.UiState
+import com.example.notifications.BackgroundSyncScheduler
 import com.example.notifications.OverdueReminderScheduler
 import com.example.notifications.RelayDoNotificationManager
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -55,7 +56,6 @@ class RelayDoViewModel(
     val inviteLookupError: StateFlow<String?> = _inviteLookupError.asStateFlow()
 
     private var initialActivitySeeded = false
-    private val seenActivityIds = mutableSetOf<String>()
 
     val groupsState: StateFlow<UiState<List<TaskGroup>>> =
         repository.observeGroups().toUiStateFlow("Failed to load groups")
@@ -71,6 +71,7 @@ class RelayDoViewModel(
 
     init {
         RelayDoNotificationManager.ensureChannels(appContext)
+        BackgroundSyncScheduler.scheduleNext(appContext, delayMs = 30_000L)
         viewModelScope.launch {
             repository.syncCurrentUserProfile()
         }
@@ -100,17 +101,24 @@ class RelayDoViewModel(
                 if (state is UiState.Success) {
                     val events = state.data
                     if (!initialActivitySeeded) {
-                        seenActivityIds.addAll(events.map { it.id })
+                        // Seed already-read events; any unread unseen events also dispatch cleanly
+                        RelayDoNotificationManager.markSeenIds(
+                            appContext,
+                            events.filter { it.read }.map { it.id }
+                        )
+                        events
+                            .filter { !it.read && !RelayDoNotificationManager.hasSeenId(appContext, it.id) }
+                            .forEach { event ->
+                                RelayDoNotificationManager.dispatchActivityEvent(appContext, event)
+                            }
                         initialActivitySeeded = true
                     } else {
-                        val freshUnread = events.filter {
-                            it.id.isNotBlank() && it.id !in seenActivityIds && !it.read
-                        }
-                        freshUnread.forEach { event ->
-                            seenActivityIds.add(event.id)
-                            dispatchRealtimeNotification(event)
-                        }
-                        events.forEach { if (it.id.isNotBlank()) seenActivityIds.add(it.id) }
+                        events
+                            .filter { it.id.isNotBlank() && !it.read && !RelayDoNotificationManager.hasSeenId(appContext, it.id) }
+                            .forEach { event ->
+                                RelayDoNotificationManager.dispatchActivityEvent(appContext, event)
+                            }
+                        RelayDoNotificationManager.markSeenIds(appContext, events.map { it.id })
                     }
                 }
             }
@@ -132,31 +140,6 @@ class RelayDoViewModel(
                 started = SharingStarted.WhileSubscribed(5_000L),
                 initialValue = UiState.Loading
             )
-
-    private fun dispatchRealtimeNotification(event: ActivityEvent) {
-        val type = event.typeEnum()
-        val channel = when (type) {
-            ActivityEventType.TASK_ASSIGNED -> RelayDoNotificationManager.CHANNEL_ASSIGNED
-            ActivityEventType.MANUAL_NUDGE -> RelayDoNotificationManager.CHANNEL_OVERDUE
-            else -> RelayDoNotificationManager.CHANNEL_UPDATES
-        }
-        val title = when (type) {
-            ActivityEventType.TASK_ASSIGNED -> "New Task: ${event.taskTitle}"
-            ActivityEventType.TASK_COMPLETED -> "Completed: ${event.taskTitle}"
-            ActivityEventType.TASK_REFUSED -> "Refused: ${event.taskTitle}"
-            ActivityEventType.RESCHEDULE_PROPOSED -> "New Time Suggested: ${event.taskTitle}"
-            ActivityEventType.RESCHEDULE_APPROVED -> "New Time Approved: ${event.taskTitle}"
-            ActivityEventType.RESCHEDULE_DECLINED -> "Due Time Kept: ${event.taskTitle}"
-            ActivityEventType.MANUAL_NUDGE -> "Nudge: ${event.taskTitle}"
-        }
-        RelayDoNotificationManager.postNotification(
-            context = appContext,
-            channelId = channel,
-            notificationId = 10_000 + (event.id.hashCode() and 0x7FFF),
-            title = title,
-            body = event.message
-        )
-    }
 
     fun emitMessage(message: String) {
         _snackbarMessages.tryEmit(message)
@@ -237,6 +220,32 @@ class RelayDoViewModel(
         }
     }
 
+    fun revokeInviteLink(group: TaskGroup) {
+        viewModelScope.launch {
+            _busyAction.value = true
+            val result = repository.revokeInviteLink(group)
+            _busyAction.value = false
+            result.onSuccess {
+                emitMessage("Revoked invite link for ${group.name}")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not revoke invite link")
+            }
+        }
+    }
+
+    fun regenerateInviteLink(group: TaskGroup) {
+        viewModelScope.launch {
+            _busyAction.value = true
+            val result = repository.regenerateInviteLink(group)
+            _busyAction.value = false
+            result.onSuccess { newCode ->
+                emitMessage("New invite link created: $newCode")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not generate new invite link")
+            }
+        }
+    }
+
     fun createTask(
         group: TaskGroup,
         assigneeId: String,
@@ -250,6 +259,7 @@ class RelayDoViewModel(
         persistentOverdueEnabled: Boolean,
         overdueIntervalMinutes: Int,
         overdueNudgeMessage: String,
+        notifyImmediately: Boolean = true,
         onCreated: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -266,12 +276,14 @@ class RelayDoViewModel(
                 allowRefusal = allowRefusal,
                 persistentOverdueEnabled = persistentOverdueEnabled,
                 overdueIntervalMinutes = overdueIntervalMinutes,
-                overdueNudgeMessage = overdueNudgeMessage
+                overdueNudgeMessage = overdueNudgeMessage,
+                notifyImmediately = notifyImmediately
             )
             _busyAction.value = false
             result.onSuccess {
                 val assigneeName = group.memberDisplayName(assigneeId)
-                emitMessage("Assigned \"$title\" to $assigneeName")
+                val suffix = if (notifyImmediately) "" else " (quietly)"
+                emitMessage("Assigned \"$title\" to $assigneeName$suffix")
                 onCreated()
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Could not assign task")
@@ -400,13 +412,15 @@ class RelayDoViewModel(
             allowRefusal = task.allowRefusal,
             persistentOverdueEnabled = task.persistentOverdueEnabled,
             overdueIntervalMinutes = task.intervalMinutesInt(),
-            overdueNudgeMessage = task.overdueNudgeMessage
+            overdueNudgeMessage = task.overdueNudgeMessage,
+            notifyImmediately = task.notifyImmediately
         )
     }
 
     fun deleteTask(task: SharedTask, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
             _busyAction.value = true
+            OverdueReminderScheduler.cancelReminder(appContext, task.id)
             val result = repository.deleteTask(task.id)
             _busyAction.value = false
             result.onSuccess {
@@ -431,7 +445,35 @@ class RelayDoViewModel(
         }
     }
 
+    fun deleteActivityEvent(event: ActivityEvent) {
+        if (event.id.isBlank()) return
+        viewModelScope.launch {
+            val result = repository.deleteActivityEvent(event.id)
+            result.onSuccess {
+                emitMessage("Notification deleted")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not delete notification")
+            }
+        }
+    }
+
+    fun clearAllActivity(events: List<ActivityEvent>) {
+        if (events.isEmpty()) return
+        viewModelScope.launch {
+            _busyAction.value = true
+            val result = repository.clearAllActivity(events)
+            _busyAction.value = false
+            result.onSuccess {
+                emitMessage("Cleared all notifications")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not clear notifications")
+            }
+        }
+    }
+
     fun clearLocalRemindersOnSignOut() {
+        BackgroundSyncScheduler.cancel(appContext)
         OverdueReminderScheduler.clearAllReminders(appContext)
+        RelayDoNotificationManager.clearSeenIds(appContext)
     }
 }
