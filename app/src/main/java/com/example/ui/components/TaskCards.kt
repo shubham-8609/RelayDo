@@ -1,56 +1,58 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DoNotDisturbAlt
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.School
-import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Workspaces
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -61,8 +63,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,15 +78,30 @@ import com.example.data.model.TaskCategory
 import com.example.data.model.TaskImportance
 import com.example.data.model.TaskStatus
 import com.example.ui.theme.LocalAppAppearance
-import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.RelayTypeTokens
 
 fun categoryIcon(category: TaskCategory): ImageVector = when (category) {
-    TaskCategory.PRODUCTIVITY -> Icons.Rounded.Workspaces
-    TaskCategory.CHORES -> Icons.Rounded.Home
-    TaskCategory.ERRANDS -> Icons.Rounded.ShoppingBag
-    TaskCategory.FITNESS -> Icons.Rounded.FitnessCenter
-    TaskCategory.STUDY -> Icons.Rounded.School
-    TaskCategory.PERSONAL -> Icons.Rounded.Person
+    TaskCategory.PRODUCTIVITY -> Icons.Outlined.Workspaces
+    TaskCategory.CHORES -> Icons.Outlined.Home
+    TaskCategory.ERRANDS -> Icons.Outlined.ShoppingBag
+    TaskCategory.FITNESS -> Icons.Outlined.FitnessCenter
+    TaskCategory.STUDY -> Icons.Outlined.School
+    TaskCategory.PERSONAL -> Icons.Outlined.PersonOutline
+}
+
+fun importanceIcon(importance: TaskImportance): ImageVector = when (importance) {
+    TaskImportance.URGENT -> Icons.Rounded.PriorityHigh
+    TaskImportance.HIGH -> Icons.Outlined.Bolt
+    TaskImportance.MEDIUM -> Icons.Rounded.Flag
+    TaskImportance.LOW -> Icons.Outlined.Schedule
+}
+
+@Composable
+fun importanceAccentColor(importance: TaskImportance): Color = when (importance) {
+    TaskImportance.URGENT -> Color(0xFFE53935)
+    TaskImportance.HIGH -> Color(0xFFFB8C00)
+    TaskImportance.MEDIUM -> MaterialTheme.colorScheme.primary
+    TaskImportance.LOW -> Color(0xFF16A085)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,7 +151,7 @@ fun SwipeToDeleteContainer(
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        imageVector = Icons.Outlined.DeleteOutline,
                         contentDescription = "Delete item",
                         tint = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -152,6 +169,7 @@ fun ExpressiveTaskCard(
     isAssigneeView: Boolean,
     nowMillis: Long,
     onCardClick: () -> Unit,
+    isLeftTeam: Boolean = false,
     onComplete: (() -> Unit)? = null,
     onRespond: (() -> Unit)? = null,
     onApproveReschedule: (() -> Unit)? = null,
@@ -162,43 +180,72 @@ fun ExpressiveTaskCard(
     onDelete: (() -> Unit)? = null
 ) {
     val appearance = LocalAppAppearance.current
-    val cardShape = RoundedCornerShape(appearance.cardCornerRadius)
     val status = task.statusEnum()
     val importance = task.importanceEnum()
     val category = task.categoryEnum()
     val cadence = task.cadenceEnum()
-    val overdue = task.isOverdue(nowMillis)
+    val overdue = !isLeftTeam && task.isOverdue(nowMillis)
     val completed = status == TaskStatus.COMPLETED
 
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            appearance.isMiui && completed -> MaterialTheme.colorScheme.surfaceContainerLow
-            appearance.isMiui && overdue -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
-            appearance.isMiui -> MaterialTheme.colorScheme.surfaceContainerLow
-            completed -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
-            status == TaskStatus.REFUSED -> MaterialTheme.colorScheme.surfaceContainerHigh
-            overdue -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-            status == TaskStatus.RESCHEDULE_PROPOSED -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        label = "taskCardColor"
-    )
+    val borderColor = when {
+        isLeftTeam -> MaterialTheme.colorScheme.outlineVariant
+        overdue -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+        status == TaskStatus.RESCHEDULE_PROPOSED -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+        completed -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
 
-    val checkScale by animateFloatAsState(
+    val checkScaleState = animateFloatAsState(
         targetValue = if (completed) 1.06f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "checkScale"
     )
 
-    val cardModifier = Modifier
-        .fillMaxWidth()
-        .clip(cardShape)
-        .clickable(onClick = onCardClick)
-        .testTag("task_card_${task.id}")
+    val stripColor = when {
+        isLeftTeam -> MaterialTheme.colorScheme.outlineVariant
+        overdue -> MaterialTheme.colorScheme.error
+        completed -> MaterialTheme.colorScheme.secondary
+        else -> importanceAccentColor(importance)
+    }
+    val cardPadding = if (appearance.compactTaskCards) 12.dp else 15.dp
+    val sectionGap = if (appearance.compactTaskCards) 7.dp else 10.dp
 
-    val cardInner: @Composable () -> Unit = {
-        Column(modifier = Modifier.padding(18.dp)) {
-            // Top Row: Importance + Category + Cadence + Status
+    // Always solid opaque card background following unified design system!
+    RelaySolidCard(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = borderColor,
+        onClick = onCardClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 420f))
+            .testTag("task_card_${task.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            if (appearance.showImportanceAccentBar) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 10.dp)
+                        .clip(CircleShape)
+                        .background(stripColor)
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        start = if (appearance.showImportanceAccentBar) cardPadding - 2.dp else cardPadding,
+                        end = cardPadding,
+                        top = cardPadding,
+                        bottom = cardPadding
+                    )
+            ) {
+            // Top Row: Importance + Category + Cadence + Team & Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -209,16 +256,25 @@ fun ExpressiveTaskCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    ImportanceBadge(importance = importance)
+                    if (isLeftTeam) {
+                        SmallIconPill(
+                            icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                            text = "Left Team",
+                            container = MaterialTheme.colorScheme.errorContainer,
+                            content = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    } else {
+                        ImportanceBadge(importance = importance)
+                    }
                     SmallIconPill(
                         icon = categoryIcon(category),
                         text = category.label,
-                        container = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        container = MaterialTheme.colorScheme.surfaceContainerHigh,
                         content = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (cadence != TaskCadence.ONCE) {
+                    if (cadence != TaskCadence.ONCE && !isLeftTeam) {
                         SmallIconPill(
-                            icon = Icons.Rounded.Repeat,
+                            icon = Icons.Outlined.Repeat,
                             text = cadence.label,
                             container = MaterialTheme.colorScheme.primaryContainer,
                             content = MaterialTheme.colorScheme.onPrimaryContainer
@@ -226,33 +282,33 @@ fun ExpressiveTaskCard(
                     }
                 }
 
-                // Group pill + optional delete icon on right
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        shape = appearance.chipShape
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = appearance.chipShape,
+                        modifier = Modifier.widthIn(max = 148.dp)
                     ) {
                         Text(
                             text = task.groupName,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                     if (onDelete != null) {
                         IconButton(
                             onClick = onDelete,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(32.dp)
                                 .testTag("quick_delete_task_${task.id}")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = "Delete task",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
@@ -262,21 +318,25 @@ fun ExpressiveTaskCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(sectionGap))
 
-            // Main Title + Quick Check Circle (Authentic MIUI circle vs Expressive check)
+            // Title + Check Circle
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (isAssigneeView && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED || completed)) {
+                if (!isLeftTeam && isAssigneeView && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED || completed)) {
                     RelayCheckCircle(
                         checked = completed,
                         onClick = if (!completed && onComplete != null) onComplete else null,
                         contentDescription = if (completed) "Task completed" else "Mark task completed",
                         modifier = Modifier
-                            .scale(checkScale)
+                            .graphicsLayer {
+                                val s = checkScaleState.value
+                                scaleX = s
+                                scaleY = s
+                            }
                             .testTag("complete_task_button_${task.id}")
                     )
                 }
@@ -285,14 +345,18 @@ fun ExpressiveTaskCard(
                     Text(
                         text = task.title,
                         style = MaterialTheme.typography.titleLarge.copy(
-                            textDecoration = if (completed) TextDecoration.LineThrough else TextDecoration.None
+                            textDecoration = if (completed || isLeftTeam) TextDecoration.LineThrough else TextDecoration.None
                         ),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (isLeftTeam) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (task.description.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = task.description,
                             style = MaterialTheme.typography.bodyMedium,
@@ -301,12 +365,12 @@ fun ExpressiveTaskCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = if (isAssigneeView) {
-                            "Assigned by ${task.assignerName}"
+                            "From ${task.assignerName}"
                         } else {
-                            "Assigned to ${task.assigneeName}"
+                            "To ${task.assigneeName}"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -314,17 +378,17 @@ fun ExpressiveTaskCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(sectionGap))
 
-            // Due Date / Time + Persistent Nudge / Refusal Badges
+            // Metadata Pills: Single concise relative due time (exact date/time lives in Task Details)
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val dueContainer = when {
                     completed -> MaterialTheme.colorScheme.secondaryContainer
                     overdue -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.surface
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
                 }
                 val dueContent = when {
                     completed -> MaterialTheme.colorScheme.onSecondaryContainer
@@ -332,28 +396,25 @@ fun ExpressiveTaskCard(
                     else -> MaterialTheme.colorScheme.onSurface
                 }
 
-                Surface(color = dueContainer, shape = RoundedCornerShape(14.dp)) {
+                Surface(color = dueContainer, shape = RoundedCornerShape(10.dp)) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = if (overdue) Icons.Rounded.Alarm else Icons.Rounded.Schedule,
+                            imageVector = if (overdue) Icons.Outlined.Alarm else if (completed) Icons.Outlined.CheckCircle else Icons.Outlined.Schedule,
                             contentDescription = null,
                             tint = dueContent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = if (completed) {
-                                "Due ${RelayFormatters.formatDateTime(task.dueAt)}"
+                                "Completed"
                             } else {
-                                "${RelayFormatters.formatDateTime(task.dueAt)} • ${RelayFormatters.formatDueRelative(task.dueMillis(), nowMillis)}"
+                                RelayFormatters.formatDueRelative(task.dueMillis(), nowMillis)
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.SemiBold
-                            ),
+                            style = RelayTypeTokens.TabularCaption.copy(fontWeight = FontWeight.SemiBold),
                             color = dueContent
                         )
                     }
@@ -361,55 +422,55 @@ fun ExpressiveTaskCard(
 
                 if (task.persistentOverdueEnabled && !completed && status != TaskStatus.REFUSED) {
                     SmallIconPill(
-                        icon = Icons.Rounded.NotificationsActive,
-                        text = "Nudges every ${task.intervalMinutesInt()}m",
-                        container = if (overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiaryContainer,
-                        content = if (overdue) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onTertiaryContainer
+                        icon = Icons.Outlined.NotificationsActive,
+                        text = "Every ${task.intervalMinutesInt()}m",
+                        container = if (overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        content = if (overdue) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.tertiary
                     )
                 }
 
                 if (!task.allowRefusal && !completed) {
                     SmallIconPill(
-                        icon = Icons.Rounded.Lock,
+                        icon = Icons.Outlined.Lock,
                         text = "Mandatory",
-                        container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        container = MaterialTheme.colorScheme.surfaceContainerHigh,
                         content = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 if (!task.notifyImmediately) {
                     SmallIconPill(
-                        icon = Icons.Rounded.NotificationsOff,
+                        icon = Icons.Outlined.NotificationsOff,
                         text = "Quiet",
-                        container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        container = MaterialTheme.colorScheme.surfaceContainerHigh,
                         content = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Completion Timestamp Banner (Visible to Assigner & Assignee!)
+            // Completion Timestamp Banner
             if (completed) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    color = MaterialTheme.colorScheme.secondary,
-                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
+                            imageVector = Icons.Outlined.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondary,
-                            modifier = Modifier.size(18.dp)
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = "${task.assigneeName} • ${RelayFormatters.formatCompletionTiming(task.completedAt, task.dueAt)}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSecondary
+                            style = RelayTypeTokens.TabularCaption.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
                 }
@@ -417,22 +478,22 @@ fun ExpressiveTaskCard(
 
             // Refused Banner
             if (status == TaskStatus.REFUSED) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DoNotDisturbAlt,
+                            imageVector = Icons.Outlined.DoNotDisturbOn,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = buildString {
@@ -448,12 +509,12 @@ fun ExpressiveTaskCard(
                 }
             }
 
-            // Reschedule Proposed Banner (+ Assigner Approve / Keep actions)
+            // Reschedule Proposal Banner
             if (status == TaskStatus.RESCHEDULE_PROPOSED && task.proposedDueAt != null) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
@@ -462,19 +523,19 @@ fun ExpressiveTaskCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.EventRepeat,
+                                imageVector = Icons.Outlined.EventRepeat,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Text(
-                                text = "Suggested new time: ${RelayFormatters.formatDateTime(task.proposedDueAt)}",
+                                text = "Suggested: ${RelayFormatters.formatDateTime(task.proposedDueAt)}",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                         if (!task.proposedReason.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = "\"${task.proposedReason}\"",
                                 style = MaterialTheme.typography.bodySmall,
@@ -484,27 +545,27 @@ fun ExpressiveTaskCard(
                         if (!isAssigneeView && onApproveReschedule != null && onDeclineReschedule != null) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
+                                RelayPrimaryButton(
                                     onClick = onApproveReschedule,
-                                    shape = CircleShape,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 42.dp)
                                         .testTag("approve_reschedule_${task.id}")
                                 ) {
                                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Approve")
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Approve", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
-                                OutlinedButton(
+                                RelayOutlinedButton(
                                     onClick = onDeclineReschedule,
-                                    shape = CircleShape,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 42.dp)
                                         .testTag("decline_reschedule_${task.id}")
                                 ) {
                                     Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Keep Original")
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Keep", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -512,8 +573,53 @@ fun ExpressiveTaskCard(
                 }
             }
 
-            // Contextual Action Bar
-            if (isAssigneeView && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)) {
+            // Left-Team Disabled Notice + Explicit Delete Action
+            if (isLeftTeam) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = "You left ${task.groupName} — actions and reminders are disabled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (onDelete != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    RelayOutlinedButton(
+                        onClick = onDelete,
+                        contentColor = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("delete_left_team_task_${task.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete Task", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else if (isAssigneeView && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -524,11 +630,12 @@ fun ExpressiveTaskCard(
                             onClick = onComplete,
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 44.dp)
                                 .testTag("action_complete_${task.id}")
                         ) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Complete")
+                            Text("Complete", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (task.allowRefusal && onRespond != null) {
@@ -536,11 +643,12 @@ fun ExpressiveTaskCard(
                             onClick = onRespond,
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 44.dp)
                                 .testTag("action_respond_${task.id}")
                         ) {
-                            Icon(Icons.Rounded.EventRepeat, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.EventRepeat, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Refuse / Time")
+                            Text("Refuse / Time", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -566,11 +674,17 @@ fun ExpressiveTaskCard(
                                 } else null,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 44.dp)
                                     .testTag("nudge_now_${task.id}")
                             ) {
-                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (overdue) "Nudge Overdue Now" else "Send Nudge")
+                                Text(
+                                    if (overdue) "Nudge Overdue" else "Send Nudge",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         if (showReassign) {
@@ -578,11 +692,12 @@ fun ExpressiveTaskCard(
                                 onClick = onReassign!!,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 44.dp)
                                     .testTag("reassign_${task.id}")
                             ) {
-                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Reassign Task")
+                                Text("Reassign", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (showNextCycle) {
@@ -590,54 +705,29 @@ fun ExpressiveTaskCard(
                                 onClick = onQueueNextCycle!!,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 44.dp)
                                     .testTag("next_cycle_${task.id}")
                             ) {
-                                Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Queue Next ${cadence.label}")
+                                Text("Queue Next", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
-        }
-    }
-
-    if (appearance.liquidGlassEnabled && !appearance.isMiui && !overdue && !completed) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .liquidGlassSurface(shape = cardShape, elevation = 10.dp, tintAlpha = 0.42f)
-                .clickable(onClick = onCardClick)
-                .testTag("task_card_${task.id}")
-        ) {
-            cardInner()
-        }
-    } else {
-        Surface(
-            color = containerColor,
-            shape = cardShape,
-            border = if (appearance.isMiui) {
-                BorderStroke(0.75.dp, if (overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant)
-            } else null,
-            tonalElevation = if (appearance.isMiui || completed) 0.dp else 2.dp,
-            modifier = cardModifier
-        ) {
-            cardInner()
+            }
         }
     }
 }
 
 @Composable
 fun ImportanceBadge(importance: TaskImportance) {
-    val (bg, fg) = when (importance) {
-        TaskImportance.URGENT -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.onError
-        TaskImportance.HIGH -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        TaskImportance.MEDIUM -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        TaskImportance.LOW -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val accent = importanceAccentColor(importance)
+    val bg = if (importance == TaskImportance.URGENT) accent else accent.copy(alpha = 0.14f)
+    val fg = if (importance == TaskImportance.URGENT) Color.White else accent
     SmallIconPill(
-        icon = Icons.Rounded.Bolt,
+        icon = importanceIcon(importance),
         text = importance.label,
         container = bg,
         content = fg
@@ -657,7 +747,7 @@ fun SmallIconPill(
         shape = appearance.chipShape
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -669,7 +759,7 @@ fun SmallIconPill(
             )
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = content,
                 maxLines = 1
             )

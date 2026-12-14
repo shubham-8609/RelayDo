@@ -537,3 +537,160 @@ test("Tasks: silent notifyImmediately=false assignment and assignee deletion of 
   await assertSucceeds(bobDb.collection("tasks").doc("task_silent").delete());
 });
 
+test("Tasks & Groups: solo team cannot assign tasks, and owner can delete group card", async () => {
+  await seedGroupWithMembers("grp_solo", "SOLO11", "DUO", [ALICE_UID], {
+    [ALICE_UID]: "Alice",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate();
+
+  // Solo team cannot assign a task (no other teammate)
+  await assertFails(
+    aliceDb.collection("tasks").doc("task_solo_fail").set({
+      groupId: "grp_solo",
+      groupName: "Study Duo",
+      assignerId: ALICE_UID,
+      assignerName: "Alice",
+      assigneeId: ALICE_UID,
+      assigneeName: "Alice",
+      title: "Solo self task",
+      description: "",
+      importance: "HIGH",
+      category: "PRODUCTIVITY",
+      cadence: "ONCE",
+      dueAt: futureDate(3600000),
+      allowRefusal: true,
+      notifyImmediately: true,
+      persistentOverdueEnabled: false,
+      overdueIntervalMinutes: 15,
+      overdueNudgeMessage: "",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Non-owner cannot delete group
+  await assertFails(bobDb.collection("groups").doc("grp_solo").delete());
+
+  // Owner can delete group and its invite atomically
+  const delBatch = aliceDb.batch();
+  delBatch.delete(aliceDb.collection("groups").doc("grp_solo"));
+  delBatch.delete(aliceDb.collection("invites").doc("SOLO11"));
+  await assertSucceeds(delBatch.commit());
+});
+
+test("Tasks: assignee can delete PENDING tasks after leaving the team or when team is deleted", async () => {
+  await seedGroupWithMembers("grp_leave", "LVE777", "DUO", [ALICE_UID, BOB_UID], {
+    [ALICE_UID]: "Alice",
+    [BOB_UID]: "Bob",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_left_1").set({
+      groupId: "grp_leave",
+      groupName: "Weekend Duo",
+      assignerId: ALICE_UID,
+      assignerName: "Alice",
+      assigneeId: BOB_UID,
+      assigneeName: "Bob",
+      title: "Return library books",
+      description: "",
+      importance: "MEDIUM",
+      category: "ERRANDS",
+      cadence: "ONCE",
+      dueAt: futureDate(7200000),
+      allowRefusal: true,
+      notifyImmediately: true,
+      persistentOverdueEnabled: false,
+      overdueIntervalMinutes: 15,
+      overdueNudgeMessage: "",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // While still a member, Bob CANNOT delete a PENDING task assigned to him
+  await assertFails(bobDb.collection("tasks").doc("task_left_1").delete());
+
+  // Bob leaves the team
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_leave").update({
+      memberUids: [ALICE_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Now that Bob has left grp_leave, he CAN delete the disabled PENDING task
+  await assertSucceeds(bobDb.collection("tasks").doc("task_left_1").delete());
+});
+
+test("Tasks & Activity: assigner deleting a task atomically notifies assignee with TASK_DELETED", async () => {
+  await seedGroupWithMembers("grp_del_notif", "DEL888", "DUO", [ALICE_UID, BOB_UID], {
+    [ALICE_UID]: "Alice",
+    [BOB_UID]: "Bob",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_del_1").set({
+      groupId: "grp_del_notif",
+      groupName: "Study Duo",
+      assignerId: ALICE_UID,
+      assignerName: "Alice",
+      assigneeId: BOB_UID,
+      assigneeName: "Bob",
+      title: "Draft slide deck",
+      description: "",
+      importance: "HIGH",
+      category: "PRODUCTIVITY",
+      cadence: "ONCE",
+      dueAt: futureDate(3600000),
+      allowRefusal: true,
+      notifyImmediately: true,
+      persistentOverdueEnabled: false,
+      overdueIntervalMinutes: 15,
+      overdueNudgeMessage: "",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Assigner atomically deletes task and sends TASK_DELETED alert to assignee
+  const batch = aliceDb.batch();
+  batch.delete(aliceDb.collection("tasks").doc("task_del_1"));
+  batch.set(aliceDb.collection("activity").doc("evt_del_1"), {
+    recipientUid: BOB_UID,
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    groupId: "grp_del_notif",
+    groupName: "Study Duo",
+    taskId: "task_del_1",
+    taskTitle: "Draft slide deck",
+    importance: "HIGH",
+    notifyImmediately: true,
+    eventType: "TASK_DELETED",
+    message: 'Alice deleted task "Draft slide deck"',
+    read: false,
+    createdAt: pastDate(500),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Assignee can read and delete the TASK_DELETED alert
+  await assertSucceeds(bobDb.collection("activity").doc("evt_del_1").get());
+  await assertSucceeds(bobDb.collection("activity").doc("evt_del_1").delete());
+});
+
+
+

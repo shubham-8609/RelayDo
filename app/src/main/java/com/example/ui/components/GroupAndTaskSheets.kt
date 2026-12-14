@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.People
@@ -38,9 +36,9 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,9 +62,9 @@ fun CreateGroupSheet(
 ) {
     val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var name by remember { mutableStateOf("") }
-    var selectedType by remember { mutableStateOf(GroupType.DUO) }
-    var accentIndex by remember { mutableIntStateOf(0) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var selectedTypeName by rememberSaveable { mutableStateOf(GroupType.DUO.name) }
+    val selectedType = GroupType.fromRaw(selectedTypeName)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -94,7 +92,7 @@ fun CreateGroupSheet(
                     subtitle = "2 people • Partner or roommate",
                     icon = Icons.Rounded.People,
                     selected = selectedType == GroupType.DUO,
-                    onClick = { selectedType = GroupType.DUO },
+                    onClick = { selectedTypeName = GroupType.DUO.name },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("select_type_duo")
@@ -104,7 +102,7 @@ fun CreateGroupSheet(
                     subtitle = "Up to 20 • Friends or project team",
                     icon = Icons.Rounded.Groups,
                     selected = selectedType == GroupType.SQUAD,
-                    onClick = { selectedType = GroupType.SQUAD },
+                    onClick = { selectedTypeName = GroupType.SQUAD.name },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("select_type_squad")
@@ -122,42 +120,8 @@ fun CreateGroupSheet(
                     .testTag("group_name_input")
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Accent tone:",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                listOf(
-                    0 to MaterialTheme.colorScheme.primaryContainer,
-                    1 to MaterialTheme.colorScheme.secondaryContainer,
-                    2 to MaterialTheme.colorScheme.tertiaryContainer
-                ).forEach { (idx, color) ->
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .clickable { accentIndex = idx },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (accentIndex == idx) {
-                            Icon(
-                                Icons.Rounded.Check,
-                                contentDescription = "Selected accent",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-
             RelayPrimaryButton(
-                onClick = { onCreate(name.trim(), selectedType, accentIndex) },
+                onClick = { onCreate(name.trim(), selectedType, 0) },
                 enabled = !busy && name.trim().isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -234,7 +198,7 @@ fun JoinGroupSheet(
 ) {
     val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var input by remember { mutableStateOf(initialCodeOrLink) }
+    var input by rememberSaveable { mutableStateOf(initialCodeOrLink) }
 
     LaunchedEffect(initialCodeOrLink) {
         if (initialCodeOrLink.isNotBlank() && invitePreview == null) {
@@ -260,7 +224,7 @@ fun JoinGroupSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = "Paste a shared relaydo://join/... link or enter the 6-character invite code.",
+                text = "Paste a shared https://relaydo.app/join/... link or enter the 6-character invite code.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -274,7 +238,7 @@ fun JoinGroupSheet(
                     value = input,
                     onValueChange = { input = it },
                     label = "Invite link or code",
-                    placeholder = "relaydo://join/ABC123",
+                    placeholder = "https://relaydo.app/join/ABC123",
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
                     modifier = Modifier

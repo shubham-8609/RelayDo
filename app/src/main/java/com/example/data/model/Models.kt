@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -76,7 +77,8 @@ enum class ActivityEventType(val label: String) {
     RESCHEDULE_PROPOSED("New Time Proposed"),
     RESCHEDULE_APPROVED("New Time Approved"),
     RESCHEDULE_DECLINED("Original Time Kept"),
-    MANUAL_NUDGE("Overdue Nudge");
+    MANUAL_NUDGE("Overdue Nudge"),
+    TASK_DELETED("Task Deleted");
 
     companion object {
         fun fromRaw(raw: String?): ActivityEventType =
@@ -85,6 +87,7 @@ enum class ActivityEventType(val label: String) {
 }
 
 @Keep
+@Immutable
 @IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val id: String = "",
@@ -97,6 +100,7 @@ data class UserProfile(
 )
 
 @Keep
+@Immutable
 @IgnoreExtraProperties
 data class TaskGroup(
     @DocumentId val id: String = "",
@@ -116,12 +120,13 @@ data class TaskGroup(
     fun groupType(): GroupType = GroupType.fromRaw(type)
     fun maxMembersInt(): Int = maxMembers.toInt().coerceAtLeast(2)
     fun isFull(): Boolean = memberUids.size >= maxMembersInt()
-    fun inviteLink(): String = "relaydo://join/$inviteCode"
+    fun inviteLink(): String = "https://relaydo.app/join/$inviteCode"
     fun memberDisplayName(uid: String): String =
         memberNames[uid]?.takeIf { it.isNotBlank() } ?: "Teammate"
 }
 
 @Keep
+@Immutable
 @IgnoreExtraProperties
 data class GroupInvite(
     @DocumentId val id: String = "",
@@ -137,6 +142,7 @@ data class GroupInvite(
 }
 
 @Keep
+@Immutable
 @IgnoreExtraProperties
 data class SharedTask(
     @DocumentId val id: String = "",
@@ -180,6 +186,7 @@ data class SharedTask(
 }
 
 @Keep
+@Immutable
 @IgnoreExtraProperties
 data class ActivityEvent(
     @DocumentId val id: String = "",
@@ -201,10 +208,11 @@ data class ActivityEvent(
     fun importanceEnum(): TaskImportance = TaskImportance.fromRaw(importance)
 }
 
+@Immutable
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
-    data class Success<T>(val data: T) : UiState<T>
-    data class Error(val message: String) : UiState<Nothing>
+    @Immutable data class Success<T>(val data: T) : UiState<T>
+    @Immutable data class Error(val message: String) : UiState<Nothing>
 }
 
 object RelayFormatters {
@@ -259,12 +267,17 @@ object RelayFormatters {
 
     fun extractInviteCode(rawInput: String): String {
         val trimmed = rawInput.trim()
+        val fromWebLink = Regex("""https?://(?:www\.)?relaydo\.app/join/([A-Za-z0-9]{6,12})""", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.groupValues?.getOrNull(1)
+        if (!fromWebLink.isNullOrBlank()) return fromWebLink.uppercase(Locale.US)
+
         val fromDeepLink = Regex("""relaydo://join/([A-Za-z0-9]{6,12})""", RegexOption.IGNORE_CASE)
             .find(trimmed)?.groupValues?.getOrNull(1)
         if (!fromDeepLink.isNullOrBlank()) return fromDeepLink.uppercase(Locale.US)
 
         val fromPath = trimmed.substringAfterLast("/", trimmed)
             .substringBefore("?")
+            .substringBefore("#")
             .replace(Regex("[^A-Za-z0-9]"), "")
         return fromPath.uppercase(Locale.US)
     }

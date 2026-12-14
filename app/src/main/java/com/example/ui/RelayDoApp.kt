@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,39 +27,35 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,28 +72,43 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.firebase.performSignOut
+import com.example.data.model.ActivityEvent
 import com.example.data.model.RelayFormatters
 import com.example.data.model.SharedTask
 import com.example.data.model.TaskGroup
 import com.example.data.model.UiState
+import com.example.domain.policy.TaskAccessPolicy
+import com.example.notifications.RelayDoLiveSyncService
 import com.example.notifications.RelayDoNotificationManager
+import com.example.ui.components.AnimatedProfileDialog
 import com.example.ui.components.CreateGroupSheet
+import com.example.ui.components.FloatingWalkthroughGuideOverlay
 import com.example.ui.components.JoinGroupSheet
 import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.components.LocalAdaptiveLayout
+import com.example.ui.components.LocalLiquidBackdrop
 import com.example.ui.components.ReassignTaskSheet
 import com.example.ui.components.RefuseOrRescheduleSheet
+import com.example.ui.components.RelayAdaptiveLayout
+import com.example.ui.components.RelayConfirmDialog
 import com.example.ui.components.RelayFab
+import com.example.ui.components.RelayIconBadge
 import com.example.ui.components.RelayMotion
+import com.example.ui.components.RelaySolidCard
 import com.example.ui.components.RelayToastMessage
+import com.example.ui.components.RelayWindowWidthClass
 import com.example.ui.components.SlidableToastHost
 import com.example.ui.components.TaskDetailSheet
 import com.example.ui.components.TouchSlideBottomNavBar
+import com.example.ui.components.captureLiquidBackdrop
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.AssignTaskScreen
 import com.example.ui.screens.GroupsScreen
@@ -115,8 +127,8 @@ enum class RelayTab(
     val unselectedIcon: ImageVector
 ) {
     INBOX("Inbox", Icons.Rounded.Inbox, Icons.Outlined.Inbox),
-    SENT("Sent", Icons.AutoMirrored.Rounded.Send, Icons.AutoMirrored.Rounded.Send),
-    GROUPS("Groups", Icons.Rounded.Groups, Icons.Outlined.Groups),
+    SENT("Sent", Icons.AutoMirrored.Rounded.Send, Icons.AutoMirrored.Outlined.Send),
+    GROUPS("Teams", Icons.Rounded.Groups, Icons.Outlined.Groups),
     ACTIVITY("Activity", Icons.Rounded.Notifications, Icons.Outlined.Notifications)
 }
 
@@ -145,42 +157,65 @@ fun RelayDoAppShell(
     val inboxState by viewModel.inboxTasksState.collectAsStateWithLifecycle()
     val sentState by viewModel.sentTasksState.collectAsStateWithLifecycle()
     val activityState by viewModel.activityState.collectAsStateWithLifecycle()
+    val workspaceSummary by viewModel.workspaceSummary.collectAsStateWithLifecycle()
     val nowMillis by viewModel.nowMillis.collectAsStateWithLifecycle()
     val busy by viewModel.busyAction.collectAsStateWithLifecycle()
     val invitePreview by viewModel.invitePreview.collectAsStateWithLifecycle()
     val inviteLookupError by viewModel.inviteLookupError.collectAsStateWithLifecycle()
 
+    val groupsLoaded = groupsState is UiState.Success
     val groups = (groupsState as? UiState.Success)?.data.orEmpty()
-    val allTasksMap = remember(inboxState, sentState) {
-        val inbox = (inboxState as? UiState.Success)?.data.orEmpty()
-        val sent = (sentState as? UiState.Success)?.data.orEmpty()
-        (inbox + sent).associateBy { it.id }
+    val activeGroupIds = remember(groups) { groups.map { it.id }.toSet() }
+    val assignableGroups = remember(groups, viewModel.currentUserId) {
+        groups.filter { TaskAccessPolicy.canAssignInGroup(it, viewModel.currentUserId) }
     }
-    val allTasksList = remember(allTasksMap) { allTasksMap.values.toList() }
-    val unreadAlerts = (activityState as? UiState.Success)?.data?.count { !it.read } ?: 0
+    val allTasksMap = workspaceSummary.allTasksMap
+    val allTasksList = workspaceSummary.allTasksList
+    val completedTotalCount = workspaceSummary.completedTotalCount
+    val unreadAlerts = workspaceSummary.unreadAlertsCount
 
     var currentTab by rememberSaveable { mutableStateOf(RelayTab.INBOX) }
     var activeRoute by rememberSaveable { mutableStateOf(RelayRoute.MAIN) }
 
-    var showCreateGroupSheet by remember { mutableStateOf(false) }
-    var showJoinGroupSheet by remember { mutableStateOf(false) }
-    var joinInitialCode by remember { mutableStateOf("") }
+    var showCreateGroupSheet by rememberSaveable { mutableStateOf(false) }
+    var showJoinGroupSheet by rememberSaveable { mutableStateOf(false) }
+    var joinInitialCode by rememberSaveable { mutableStateOf("") }
     var preselectedGroupIdForTask by rememberSaveable { mutableStateOf<String?>(null) }
     var taskForResponse by remember { mutableStateOf<SharedTask?>(null) }
     var taskForReassign by remember { mutableStateOf<SharedTask?>(null) }
     var taskForDetail by remember { mutableStateOf<SharedTask?>(null) }
-    var showProfileMenu by remember { mutableStateOf(false) }
+    var unavailableEventDialog by remember { mutableStateOf<ActivityEvent?>(null) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+    // On-demand animated walkthrough guide — strictly never auto-shown on login
+    var showWalkthroughGuide by rememberSaveable { mutableStateOf(false) }
     var activeToast by remember { mutableStateOf<RelayToastMessage?>(null) }
+    val liquidBackdrop = rememberLiquidBackdropState()
 
     var hasNotificationPermission by remember {
         mutableStateOf(RelayDoNotificationManager.hasNotificationPermission(context))
     }
+    var askedNotifOnce by rememberSaveable { mutableStateOf(false) }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted
         if (granted) {
-            viewModel.emitMessage("Instant & lockscreen notifications enabled!")
+            if (appearance.liveBackgroundSyncEnabled) {
+                RelayDoLiveSyncService.start(context)
+            }
+            viewModel.recheckUnreadNotifications()
+            viewModel.emitMessage("Instant lockscreen notifications enabled!")
+        }
+    }
+
+    // Automatically request POST_NOTIFICATIONS once on Android 13+ so users immediately receive lockscreen alerts
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission && !askedNotifOnce) {
+            askedNotifOnce = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (hasNotificationPermission && appearance.liveBackgroundSyncEnabled) {
+            RelayDoLiveSyncService.start(context)
         }
     }
 
@@ -205,42 +240,77 @@ fun RelayDoAppShell(
         }
     }
 
+    // Guarded Assign Task launcher: enforces at least 1 other teammate in an active team
+    val openAssignTaskGuarded: (String?) -> Unit = { requestedGroupId ->
+        val requested = requestedGroupId?.let { id ->
+            assignableGroups.firstOrNull { it.id == id }
+        }
+        val target = requested ?: assignableGroups.firstOrNull()
+        if (target == null) {
+            currentTab = RelayTab.GROUPS
+            if (groups.isEmpty()) {
+                showCreateGroupSheet = true
+            } else {
+                viewModel.emitMessage("Invite at least one teammate to a Duo or Squad first")
+            }
+        } else {
+            preselectedGroupIdForTask = target.id
+            activeRoute = RelayRoute.ASSIGN_TASK
+        }
+    }
+
     val currentUser = Firebase.auth.currentUser
     val userDisplayName = currentUser?.displayName?.takeIf { it.isNotBlank() }
         ?: currentUser?.email?.substringBefore("@")
         ?: "Teammate"
     val userPhotoUrl = currentUser?.photoUrl?.toString()
 
-    // Root backdrop for Liquid Glass refraction
-    Box(
+    // Root responsive container providing both live Liquid Glass backdrop and Adaptive Window Width Class
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        LiquidGlassBackdrop(enabled = appearance.liquidGlassEnabled && !appearance.isMiui)
+        val adaptiveLayout = remember(maxWidth) {
+            RelayAdaptiveLayout(
+                widthClass = RelayWindowWidthClass.fromWidth(maxWidth),
+                availableWidth = maxWidth
+            )
+        }
 
-        // Proper Material 3 Expressive Full-Screen Route Transitions
-        AnimatedContent(
-            targetState = activeRoute,
-            transitionSpec = {
-                RelayMotion.screenTransition(enteringOverlay = targetState != RelayRoute.MAIN)
-            },
-            label = "relaydoRouteTransition",
-            modifier = Modifier.fillMaxSize()
-        ) { route ->
-            when (route) {
-                RelayRoute.SETTINGS -> {
-                    SettingsScreen(
-                        appearance = appearance,
-                        onUpdateAppearance = onUpdateAppearance,
-                        onToggleUiSystem = {
-                            onToggleUiSystem()
-                            val nextName = if (appearance.isMiui) "Material 3 Expressive" else "MIUI / HyperOS"
-                            viewModel.emitMessage("Switched entire UI to $nextName")
-                        },
-                        onBack = { activeRoute = RelayRoute.MAIN }
-                    )
-                }
+        CompositionLocalProvider(
+            LocalLiquidBackdrop provides liquidBackdrop,
+            LocalAdaptiveLayout provides adaptiveLayout
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LiquidGlassBackdrop(enabled = appearance.liquidGlassEnabled && !appearance.isMiui)
+
+                // Material 3 Expressive Full-Screen Route Transitions
+                AnimatedContent(
+                    targetState = activeRoute,
+                    transitionSpec = {
+                        RelayMotion.screenTransition(enteringOverlay = targetState != RelayRoute.MAIN)
+                    },
+                    label = "relaydoRouteTransition",
+                    modifier = Modifier.fillMaxSize()
+                ) { route ->
+                    when (route) {
+                        RelayRoute.SETTINGS -> {
+                            SettingsScreen(
+                                appearance = appearance,
+                                onUpdateAppearance = onUpdateAppearance,
+                                onToggleUiSystem = {
+                                    onToggleUiSystem()
+                                    val nextName = if (appearance.isMiui) "Material 3 Expressive" else "MIUI / HyperOS"
+                                    viewModel.emitMessage("Switched Theme Engine to $nextName")
+                                },
+                                onOpenWalkthroughGuide = {
+                                    activeRoute = RelayRoute.MAIN
+                                    showWalkthroughGuide = true
+                                },
+                                onBack = { activeRoute = RelayRoute.MAIN }
+                            )
+                        }
 
                 RelayRoute.HISTORY -> {
                     HistoryScreen(
@@ -281,17 +351,14 @@ fun RelayDoAppShell(
                 }
 
                 RelayRoute.MAIN -> {
-                    // Back gesture returns to Inbox from other tabs
                     BackHandler(enabled = currentTab != RelayTab.INBOX) {
                         currentTab = RelayTab.INBOX
                     }
 
                     val useFloatingNav = appearance.glassyNavBar || appearance.liquidGlassEnabled
+                    val useRail = adaptiveLayout.useNavigationRail
 
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val useRail = maxWidth >= 700.dp
-
-                        Row(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxSize()) {
                             if (useRail) {
                                 NavigationRail(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -319,25 +386,13 @@ fun RelayDoAppShell(
                                         AdaptiveRelayTopBar(
                                             currentTab = currentTab,
                                             userDisplayName = userDisplayName,
-                                            userEmail = currentUser?.email,
                                             userPhotoUrl = userPhotoUrl,
+                                            statusSubtitle = workspaceSummary.statusSubtitle,
+                                            hasOverdueAlert = workspaceSummary.overdueInboxCount > 0,
                                             appearance = appearance,
-                                            showProfileMenu = showProfileMenu,
-                                            onToggleProfileMenu = { showProfileMenu = it },
+                                            onOpenProfile = { showProfileDialog = true },
                                             onOpenHistory = { activeRoute = RelayRoute.HISTORY },
-                                            onOpenSettings = { activeRoute = RelayRoute.SETTINGS },
-                                            onToggleUiSystem = {
-                                                onToggleUiSystem()
-                                                val nextName = if (appearance.isMiui) "Material 3 Expressive" else "MIUI / HyperOS"
-                                                viewModel.emitMessage("Switched UI to $nextName")
-                                            },
-                                            onSignOut = {
-                                                performSignOut(
-                                                    credentialManager = credentialManager,
-                                                    scope = scope,
-                                                    beforeSignOut = { viewModel.clearLocalRemindersOnSignOut() }
-                                                )
-                                            }
+                                            onOpenSettings = { activeRoute = RelayRoute.SETTINGS }
                                         )
                                     },
                                     bottomBar = {
@@ -352,16 +407,13 @@ fun RelayDoAppShell(
                                     floatingActionButton = {
                                         if (currentTab == RelayTab.INBOX || currentTab == RelayTab.SENT) {
                                             RelayFab(
-                                                text = if (groups.isEmpty()) "New Group" else "Assign Task",
-                                                icon = Icons.Rounded.Add,
-                                                onClick = {
-                                                    if (groups.isEmpty()) {
-                                                        showCreateGroupSheet = true
-                                                    } else {
-                                                        preselectedGroupIdForTask = groups.first().id
-                                                        activeRoute = RelayRoute.ASSIGN_TASK
-                                                    }
+                                                text = when {
+                                                    groups.isEmpty() -> "New Team"
+                                                    assignableGroups.isEmpty() -> "Invite Team"
+                                                    else -> "Assign Task"
                                                 },
+                                                icon = Icons.Rounded.Add,
+                                                onClick = { openAssignTaskGuarded(null) },
                                                 modifier = Modifier
                                                     .padding(bottom = if (!useRail && useFloatingNav) 82.dp else 0.dp)
                                                     .testTag("fab_assign_task")
@@ -372,18 +424,22 @@ fun RelayDoAppShell(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .captureLiquidBackdrop(
+                                                state = liquidBackdrop,
+                                                enabled = useFloatingNav
+                                            )
                                             .padding(innerPadding),
                                         contentAlignment = Alignment.TopCenter
                                     ) {
                                         Column(
                                             modifier = Modifier
-                                                .widthIn(max = 720.dp)
+                                                .widthIn(max = adaptiveLayout.contentMaxWidth)
                                                 .fillMaxSize()
                                         ) {
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                                    shape = RoundedCornerShape(if (appearance.isMiui) 16.dp else 20.dp),
+                                                RelaySolidCard(
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -391,25 +447,20 @@ fun RelayDoAppShell(
                                                     Row(
                                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                     ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        RelayIconBadge(
+                                                            icon = Icons.Outlined.NotificationsActive,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            size = 36.dp,
+                                                            iconSize = 18.dp
+                                                        )
+                                                        Text(
+                                                            text = "Allow notifications so assigned tasks ring even when locked.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                             modifier = Modifier.weight(1f)
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Rounded.NotificationsActive,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.onTertiaryContainer
-                                                            )
-                                                            Text(
-                                                                text = "Enable notifications for lockscreen & importance task alerts anytime.",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                                                            )
-                                                        }
-                                                        Spacer(Modifier.width(8.dp))
+                                                        )
                                                         TextButton(
                                                             onClick = {
                                                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -422,7 +473,7 @@ fun RelayDoAppShell(
                                                 }
                                             }
 
-                                            // Proper Material 3 Directional Shared-Axis X Tab Transition
+                                            // Material 3 Directional Shared-Axis X Tab Transition
                                             AnimatedContent(
                                                 targetState = currentTab,
                                                 transitionSpec = {
@@ -437,24 +488,25 @@ fun RelayDoAppShell(
                                                     RelayTab.INBOX -> InboxScreen(
                                                         tasksState = inboxState,
                                                         groups = groups,
+                                                        groupsLoaded = groupsLoaded,
                                                         currentUserId = viewModel.currentUserId,
                                                         nowMillis = nowMillis,
                                                         onTaskClick = { taskForDetail = it },
                                                         onCompleteTask = { viewModel.completeTask(it) },
                                                         onRespondTask = { taskForResponse = it },
                                                         onDeleteTask = { viewModel.deleteTask(it) },
-                                                        onCreateGroupClick = { showCreateGroupSheet = true },
-                                                        onAssignTaskClick = {
-                                                            preselectedGroupIdForTask = groups.firstOrNull()?.id
-                                                            activeRoute = RelayRoute.ASSIGN_TASK
+                                                        onCreateGroupClick = {
+                                                            if (groups.isEmpty()) showCreateGroupSheet = true
+                                                            else currentTab = RelayTab.GROUPS
                                                         },
-                                                        onOpenHistory = { activeRoute = RelayRoute.HISTORY },
-                                                        onOpenSettings = { activeRoute = RelayRoute.SETTINGS }
+                                                        onAssignTaskClick = { openAssignTaskGuarded(null) }
                                                     )
 
                                                     RelayTab.SENT -> SentScreen(
                                                         tasksState = sentState,
                                                         groups = groups,
+                                                        groupsLoaded = groupsLoaded,
+                                                        currentUserId = viewModel.currentUserId,
                                                         nowMillis = nowMillis,
                                                         onTaskClick = { taskForDetail = it },
                                                         onApproveReschedule = { viewModel.respondToReschedule(it, approve = true) },
@@ -463,11 +515,11 @@ fun RelayDoAppShell(
                                                         onReassignTask = { taskForReassign = it },
                                                         onQueueNextCycle = { viewModel.queueNextRecurringCycle(it) },
                                                         onDeleteTask = { viewModel.deleteTask(it) },
-                                                        onAssignTaskClick = {
-                                                            preselectedGroupIdForTask = groups.firstOrNull()?.id
-                                                            activeRoute = RelayRoute.ASSIGN_TASK
-                                                        },
-                                                        onCreateGroupClick = { showCreateGroupSheet = true }
+                                                        onAssignTaskClick = { openAssignTaskGuarded(null) },
+                                                        onCreateGroupClick = {
+                                                            if (groups.isEmpty()) showCreateGroupSheet = true
+                                                            else currentTab = RelayTab.GROUPS
+                                                        }
                                                     )
 
                                                     RelayTab.GROUPS -> GroupsScreen(
@@ -479,11 +531,9 @@ fun RelayDoAppShell(
                                                             viewModel.clearInvitePreview()
                                                             showJoinGroupSheet = true
                                                         },
-                                                        onAssignInGroup = { group ->
-                                                            preselectedGroupIdForTask = group.id
-                                                            activeRoute = RelayRoute.ASSIGN_TASK
-                                                        },
+                                                        onAssignInGroup = { group -> openAssignTaskGuarded(group.id) },
                                                         onLeaveGroup = { viewModel.leaveGroup(it) },
+                                                        onDeleteGroup = { viewModel.deleteGroup(it) },
                                                         onRevokeInviteLink = { viewModel.revokeInviteLink(it) },
                                                         onRegenerateInviteLink = { viewModel.regenerateInviteLink(it) },
                                                         onCopyFeedback = { viewModel.emitMessage(it) }
@@ -496,8 +546,11 @@ fun RelayDoAppShell(
                                                         onClearAll = { viewModel.clearAllActivity(it) },
                                                         onEventClick = { event ->
                                                             viewModel.markActivityRead(event)
-                                                            allTasksMap[event.taskId]?.let { matched ->
+                                                            val matched = allTasksMap[event.taskId]
+                                                            if (matched != null) {
                                                                 taskForDetail = matched
+                                                            } else {
+                                                                unavailableEventDialog = event
                                                             }
                                                         }
                                                     )
@@ -507,7 +560,7 @@ fun RelayDoAppShell(
                                     }
                                 }
 
-                                // Floating Liquid Glass Touch-Slide Bottom Navigation Bar Overlay
+                                // Floating Glassy Touch-Slide Bottom Navigation Bar Overlay
                                 if (!useRail && useFloatingNav) {
                                     TouchSlideBottomNavBar(
                                         currentTab = currentTab,
@@ -521,19 +574,62 @@ fun RelayDoAppShell(
                     }
                 }
             }
-        }
 
-        // Global Slidable / Swipe-to-Dismiss Floating Toast Banner (works across all screens!)
-        SlidableToastHost(
-            toast = activeToast,
-            onDismiss = { activeToast = null },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (activeRoute == RelayRoute.MAIN) 96.dp else 24.dp)
+            // On-Demand Animated Floating Walkthrough Guide Overlay
+            FloatingWalkthroughGuideOverlay(
+                visible = showWalkthroughGuide,
+                onDismiss = { showWalkthroughGuide = false }
+            )
+
+            // Global Slidable / Swipe-to-Dismiss Floating Toast Banner
+            SlidableToastHost(
+                toast = activeToast,
+                onDismiss = { activeToast = null },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (activeRoute == RelayRoute.MAIN) 96.dp else 24.dp)
+            )
+        }
+    }
+    }
+
+    // --- Animated Solid-Card Profile Modal ---
+    if (showProfileDialog) {
+        AnimatedProfileDialog(
+            displayName = userDisplayName,
+            email = currentUser?.email,
+            photoUrl = userPhotoUrl,
+            teamsCount = groups.size,
+            completedCount = completedTotalCount,
+            totalLoggedCount = allTasksList.size,
+            hasNotificationPermission = hasNotificationPermission,
+            appearance = appearance,
+            onDismiss = { showProfileDialog = false },
+            onOpenSettings = { activeRoute = RelayRoute.SETTINGS },
+            onOpenHistory = { activeRoute = RelayRoute.HISTORY },
+            onOpenWalkthroughGuide = { showWalkthroughGuide = true },
+            onSelectDesignSystem = { engine ->
+                if (engine != appearance.uiDesignSystem) {
+                    onUpdateAppearance { it.copy(uiDesignSystem = engine) }
+                    viewModel.emitMessage("Switched Theme Engine to ${engine.label}")
+                }
+            },
+            onRequestNotifications = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onSignOut = {
+                performSignOut(
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    beforeSignOut = { viewModel.clearLocalRemindersOnSignOut() }
+                )
+            }
         )
     }
 
-    // --- Modal Bottom Sheets (Groups, Join, Refuse/Reschedule, Reassign, Detail) ---
+    // --- Modal Bottom Sheets ---
 
     if (showCreateGroupSheet) {
         CreateGroupSheet(
@@ -608,10 +704,16 @@ fun RelayDoAppShell(
 
     taskForDetail?.let { target ->
         val liveTask = allTasksMap[target.id] ?: target
+        val isLeftTeam = TaskAccessPolicy.isTaskFromLeftTeam(
+            task = liveTask,
+            activeGroupIds = activeGroupIds,
+            groupsLoaded = groupsLoaded
+        )
         TaskDetailSheet(
             task = liveTask,
             currentUserId = viewModel.currentUserId,
             nowMillis = nowMillis,
+            isLeftTeam = isLeftTeam,
             onDismiss = { taskForDetail = null },
             onComplete = { viewModel.completeTask(liveTask) },
             onRespond = { taskForResponse = liveTask },
@@ -623,6 +725,24 @@ fun RelayDoAppShell(
             }
         )
     }
+
+    unavailableEventDialog?.let { missingEvent ->
+        RelayConfirmDialog(
+            icon = Icons.Outlined.DeleteOutline,
+            title = "Task No Longer Available",
+            body = "\"${missingEvent.taskTitle}\" was deleted or can no longer be found, so there is no task information to display.",
+            confirmLabel = "Remove Alert",
+            dismissLabel = "OK",
+            isDestructive = true,
+            onConfirm = {
+                viewModel.deleteActivityEvent(missingEvent)
+                unavailableEventDialog = null
+            },
+            onDismiss = {
+                unavailableEventDialog = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -630,123 +750,57 @@ fun RelayDoAppShell(
 private fun AdaptiveRelayTopBar(
     currentTab: RelayTab,
     userDisplayName: String,
-    userEmail: String?,
     userPhotoUrl: String?,
+    statusSubtitle: String,
+    hasOverdueAlert: Boolean,
     appearance: AppAppearanceState,
-    showProfileMenu: Boolean,
-    onToggleProfileMenu: (Boolean) -> Unit,
+    onOpenProfile: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onToggleUiSystem: () -> Unit,
-    onSignOut: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     val screenTitle = when (currentTab) {
-        RelayTab.INBOX -> "RelayDo Inbox"
+        RelayTab.INBOX -> "RelayDo"
         RelayTab.SENT -> "Assigned by You"
-        RelayTab.GROUPS -> "Duos & Squads"
+        RelayTab.GROUPS -> "Teams"
         RelayTab.ACTIVITY -> "Live Activity"
     }
 
-    val profileAvatarWithMenu: @Composable () -> Unit = {
-        Box {
-            IconButton(
-                onClick = { onToggleProfileMenu(true) },
-                modifier = Modifier.testTag("profile_menu_button")
+    val profileAvatarButton: @Composable () -> Unit = {
+        IconButton(
+            onClick = onOpenProfile,
+            modifier = Modifier.testTag("profile_menu_button")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
                 if (!userPhotoUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = userPhotoUrl,
-                        contentDescription = "Account menu",
+                        contentDescription = "Open profile",
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = RelayFormatters.initials(userDisplayName),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
+                    Text(
+                        text = RelayFormatters.initials(userDisplayName),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
                 }
-            }
-
-            DropdownMenu(
-                expanded = showProfileMenu,
-                onDismissRequest = { onToggleProfileMenu(false) }
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(userDisplayName, style = MaterialTheme.typography.titleSmall)
-                            userEmail?.let {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    },
-                    onClick = { onToggleProfileMenu(false) }
-                )
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    text = { Text("Settings & Theme") },
-                    onClick = {
-                        onToggleProfileMenu(false)
-                        onOpenSettings()
-                    },
-                    modifier = Modifier.testTag("profile_settings_menu_item")
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
-                    text = { Text("Task History") },
-                    onClick = {
-                        onToggleProfileMenu(false)
-                        onOpenHistory()
-                    },
-                    modifier = Modifier.testTag("profile_history_menu_item")
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
-                    text = {
-                        Text(
-                            if (appearance.isMiui) "Switch to M3 Expressive"
-                            else "Switch UI to MIUI"
-                        )
-                    },
-                    onClick = {
-                        onToggleProfileMenu(false)
-                        onToggleUiSystem()
-                    },
-                    modifier = Modifier.testTag("profile_quick_miui_switch")
-                )
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null) },
-                    text = { Text("Sign out") },
-                    onClick = {
-                        onToggleProfileMenu(false)
-                        onSignOut()
-                    },
-                    modifier = Modifier.testTag("sign_out_menu_item")
-                )
             }
         }
     }
 
     when {
-        // Liquid Glass Floating Top Bar Capsule (matching uploaded Liquid Glass reference!)
+        // Optional Liquid Glass Top Bar Chrome (when enabled in Settings)
         appearance.liquidGlassEnabled && !appearance.isMiui -> {
             Row(
                 modifier = Modifier
@@ -768,13 +822,32 @@ private fun AdaptiveRelayTopBar(
                         Text(
                             text = screenTitle,
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "$userDisplayName • Liquid Glass",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.primary
+                                    )
+                            )
+                            Text(
+                                text = statusSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -787,7 +860,7 @@ private fun AdaptiveRelayTopBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.History,
+                        imageVector = Icons.Outlined.History,
                         contentDescription = "Task History",
                         tint = MaterialTheme.colorScheme.onSurface
                     )
@@ -799,12 +872,12 @@ private fun AdaptiveRelayTopBar(
                         .liquidGlassSurface(shape = CircleShape, elevation = 10.dp, tintAlpha = 0.44f),
                     contentAlignment = Alignment.Center
                 ) {
-                    profileAvatarWithMenu()
+                    profileAvatarButton()
                 }
             }
         }
 
-        // Authentic MIUI / HyperOS Large Airy Header (matching uploaded MIUI screenshot!)
+        // MIUI / HyperOS Clean Large Editorial Header
         appearance.isMiui -> {
             Column(
                 modifier = Modifier
@@ -821,27 +894,46 @@ private fun AdaptiveRelayTopBar(
                         onClick = onOpenHistory,
                         modifier = Modifier.testTag("topbar_history_button")
                     ) {
-                        Icon(Icons.Rounded.History, contentDescription = "Task History")
+                        Icon(Icons.Outlined.History, contentDescription = "Task History")
                     }
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("topbar_settings_button")
                     ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                     }
-                    profileAvatarWithMenu()
+                    profileAvatarButton()
                 }
                 Text(
                     text = screenTitle,
                     style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "$userDisplayName • MIUI",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary
+                            )
+                    )
+                    Text(
+                        text = statusSubtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -855,13 +947,32 @@ private fun AdaptiveRelayTopBar(
                     Column {
                         Text(
                             text = screenTitle,
-                            style = MaterialTheme.typography.headlineSmall
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "$userDisplayName • ${appearance.uiDesignSystem.shortLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.primary
+                                    )
+                            )
+                            Text(
+                                text = statusSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasOverdueAlert) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -870,11 +981,11 @@ private fun AdaptiveRelayTopBar(
                         modifier = Modifier.testTag("topbar_history_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.History,
+                            imageVector = Icons.Outlined.History,
                             contentDescription = "Task History"
                         )
                     }
-                    profileAvatarWithMenu()
+                    profileAvatarButton()
                 }
             )
         }

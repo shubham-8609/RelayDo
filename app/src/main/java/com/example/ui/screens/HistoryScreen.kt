@@ -1,9 +1,6 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,24 +16,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DoNotDisturbAlt
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,10 +57,14 @@ import com.example.data.model.SharedTask
 import com.example.data.model.TaskStatus
 import com.example.ui.components.ImportanceBadge
 import com.example.ui.components.RelayChip
+import com.example.ui.components.RelayEmptyStateScene
+import com.example.ui.components.RelayIllustrationType
+import com.example.ui.components.RelaySectionEyebrow
+import com.example.ui.components.RelaySolidCard
 import com.example.ui.components.SmallIconPill
 import com.example.ui.components.categoryIcon
 import com.example.ui.theme.LocalAppAppearance
-import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.RelayTypeTokens
 
 private enum class HistoryFilter(val label: String) {
     ALL("All"),
@@ -77,7 +75,7 @@ private enum class HistoryFilter(val label: String) {
     RESCHEDULED("Rescheduled")
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     allTasks: List<SharedTask>,
@@ -87,8 +85,6 @@ fun HistoryScreen(
 ) {
     BackHandler { onBack() }
 
-    val appearance = LocalAppAppearance.current
-    val cardShape = RoundedCornerShape(appearance.cardCornerRadius)
     var selectedFilter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
 
     val sortedHistory = remember(allTasks) {
@@ -116,10 +112,11 @@ fun HistoryScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = MaterialTheme.colorScheme.background
                 ),
                 navigationIcon = {
                     IconButton(
@@ -161,40 +158,37 @@ fun HistoryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Summary Strip
-                item(key = "history_summary") {
+                // Solid Summary Metrics Strip
+                item(key = "history_summary", contentType = "summary") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         HistoryStatCard(
-                            label = "Total",
+                            label = "TOTAL",
                             value = totalCount.toString(),
-                            container = MaterialTheme.colorScheme.primaryContainer,
-                            content = MaterialTheme.colorScheme.onPrimaryContainer,
+                            accent = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                         HistoryStatCard(
-                            label = "Completed",
+                            label = "DONE",
                             value = completedCount.toString(),
-                            container = MaterialTheme.colorScheme.secondaryContainer,
-                            content = MaterialTheme.colorScheme.onSecondaryContainer,
+                            accent = Color(0xFF16A34A),
                             modifier = Modifier.weight(1f)
                         )
                         HistoryStatCard(
-                            label = "Refused",
+                            label = "REFUSED",
                             value = refusedCount.toString(),
-                            container = MaterialTheme.colorScheme.errorContainer,
-                            content = MaterialTheme.colorScheme.onErrorContainer,
+                            accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
                 // Filter Chips
-                item(key = "history_filters") {
+                item(key = "history_filters", contentType = "filter_chips") {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(HistoryFilter.entries) { filter ->
+                        items(HistoryFilter.entries, key = { it.name }) { filter ->
                             RelayChip(
                                 selected = selectedFilter == filter,
                                 onClick = { selectedFilter = filter },
@@ -206,47 +200,28 @@ fun HistoryScreen(
                 }
 
                 if (filtered.isEmpty()) {
-                    item(key = "history_empty") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = cardShape,
-                            border = if (appearance.isMiui) BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(42.dp)
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = "No task history here yet",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Every task you assign or receive is logged here with assignment timestamp, who assigned it, and whether it was completed or refused.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                    item(key = "history_empty", contentType = "empty_scene") {
+                        RelayEmptyStateScene(
+                            type = RelayIllustrationType.HISTORY_EMPTY,
+                            title = "No Task History",
+                            subtitle = "Every task you assign or receive is logged here with assignment timestamp, who assigned it, and outcome."
+                        )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { task ->
+                    item(key = "history_log_eyebrow", contentType = "eyebrow") {
+                        RelaySectionEyebrow("Timeline Log (${filtered.size})")
+                    }
+                    items(filtered, key = { it.id }, contentType = { "history_card" }) { task ->
                         HistoryEntryCard(
                             task = task,
                             currentUserId = currentUserId,
-                            onClick = { onTaskClick(task) }
+                            onClick = { onTaskClick(task) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
+
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
@@ -256,32 +231,23 @@ fun HistoryScreen(
 private fun HistoryStatCard(
     label: String,
     value: String,
-    container: androidx.compose.ui.graphics.Color,
-    content: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
-    val appearance = LocalAppAppearance.current
-    Surface(
-        color = container,
-        shape = RoundedCornerShape(if (appearance.isMiui) 16.dp else 22.dp),
-        modifier = modifier
-    ) {
+    RelaySolidCard(modifier = modifier, cornerRadius = 18.dp) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = content
+                style = RelayTypeTokens.TabularMetric,
+                color = accent
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = content.copy(alpha = 0.85f)
+                style = RelayTypeTokens.SectionEyebrow,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -292,66 +258,41 @@ private fun HistoryStatCard(
 private fun HistoryEntryCard(
     task: SharedTask,
     currentUserId: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val appearance = LocalAppAppearance.current
-    val shape = RoundedCornerShape(appearance.cardCornerRadius)
     val status = task.statusEnum()
     val assignedByLabel = if (task.assignerId == currentUserId) "${task.assignerName} (You)" else task.assignerName
     val assignedToLabel = if (task.assigneeId == currentUserId) "${task.assigneeName} (You)" else task.assigneeName
 
-    val (statusIcon, statusLabel, statusBg, statusFg) = when (status) {
-        TaskStatus.COMPLETED -> Quad(
-            Icons.Rounded.CheckCircle,
-            "Completed",
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer
-        )
-        TaskStatus.REFUSED -> Quad(
-            Icons.Rounded.DoNotDisturbAlt,
-            "Refused",
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.onErrorContainer
-        )
-        TaskStatus.RESCHEDULE_PROPOSED -> Quad(
-            Icons.Rounded.EventRepeat,
-            "Reschedule Requested",
-            MaterialTheme.colorScheme.tertiaryContainer,
-            MaterialTheme.colorScheme.onTertiaryContainer
-        )
-        TaskStatus.PENDING -> Quad(
-            Icons.Rounded.Schedule,
-            "Active • Not Refused",
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer
-        )
+    val (statusIcon, statusLabel, statusColor) = when (status) {
+        TaskStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, "Completed", Color(0xFF16A34A))
+        TaskStatus.REFUSED -> Triple(Icons.Outlined.DoNotDisturbOn, "Refused", MaterialTheme.colorScheme.error)
+        TaskStatus.RESCHEDULE_PROPOSED -> Triple(Icons.Outlined.EventRepeat, "Reschedule Requested", Color(0xFFF59E0B))
+        TaskStatus.PENDING -> Triple(Icons.Outlined.Schedule, "Active • Not Refused", MaterialTheme.colorScheme.primary)
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = shape,
-        border = if (appearance.isMiui) BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-        tonalElevation = if (appearance.isMiui) 0.dp else 1.dp,
-        modifier = Modifier
+    RelaySolidCard(
+        onClick = onClick,
+        modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick)
             .testTag("history_item_${task.id}")
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SmallIconPill(
                     icon = statusIcon,
                     text = statusLabel,
-                    container = statusBg,
-                    content = statusFg
+                    container = statusColor.copy(alpha = 0.14f),
+                    content = statusColor
                 )
                 Text(
                     text = task.groupName,
@@ -368,24 +309,26 @@ private fun HistoryEntryCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Who assigned to whom
+            // Who assigned to whom + timestamps
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(if (appearance.isMiui) 12.dp else 16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(if (appearance.isMiui) 12.dp else 14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = assignedByLabel,
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
@@ -396,24 +339,23 @@ private fun HistoryEntryCard(
                         Text(
                             text = assignedToLabel,
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     Text(
-                        text = "Assigned on ${RelayFormatters.formatDateTime(task.createdAt)} • Due ${RelayFormatters.formatDateTime(task.dueAt)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        text = "Assigned ${RelayFormatters.formatDateTime(task.createdAt)} • Due ${RelayFormatters.formatDateTime(task.dueAt)}",
+                        style = RelayTypeTokens.TabularCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     if (status == TaskStatus.COMPLETED && task.completedAt != null) {
                         Text(
                             text = RelayFormatters.formatCompletionTiming(task.completedAt, task.dueAt),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = MaterialTheme.colorScheme.secondary
+                            style = RelayTypeTokens.TabularCaption.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF16A34A)
                         )
                     }
 
@@ -444,7 +386,7 @@ private fun HistoryEntryCard(
                 )
                 if (!task.notifyImmediately) {
                     SmallIconPill(
-                        icon = Icons.Rounded.NotificationsOff,
+                        icon = Icons.Outlined.NotificationsOff,
                         text = "Quiet Assign",
                         container = MaterialTheme.colorScheme.surfaceContainerHigh,
                         content = MaterialTheme.colorScheme.onSurfaceVariant
@@ -454,5 +396,3 @@ private fun HistoryEntryCard(
         }
     }
 }
-
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

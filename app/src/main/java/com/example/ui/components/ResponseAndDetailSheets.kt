@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,27 +21,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DoNotDisturbAlt
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -46,18 +49,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.RelayFormatters
 import com.example.data.model.SharedTask
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskStatus
-import com.example.ui.theme.MonoFontFamily
+import com.example.domain.policy.TaskAccessPolicy
+import com.example.ui.theme.LocalAppAppearance
+import com.example.ui.theme.RelayTypeTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,139 +76,131 @@ fun RefuseOrRescheduleSheet(
     onRefuse: (reason: String) -> Unit,
     onProposeNewTime: (proposedDueAtMillis: Long, reason: String) -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var modeIndex by remember { mutableIntStateOf(0) } // 0 = Suggest New Time, 1 = Refuse
-    var proposedMillis by remember {
+    var modeIndex by rememberSaveable(task.id) { mutableIntStateOf(0) } // 0 = Suggest Time, 1 = Refuse
+    var proposedMillis by rememberSaveable(task.id) {
         mutableLongStateOf(
             maxOf(task.dueMillis(), System.currentTimeMillis()) + 2 * 60 * 60 * 1000L
         )
     }
-    var reason by remember { mutableStateOf("") }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var reason by rememberSaveable(task.id) { mutableStateOf("") }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = appearance.sheetCornerRadius, topEnd = appearance.sheetCornerRadius)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 10.dp),
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "Respond to Task",
-                style = MaterialTheme.typography.headlineSmall
-            )
-            Text(
-                text = "\"${task.title}\" • Currently due ${RelayFormatters.formatDateTime(task.dueAt)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = modeIndex == 0,
-                    onClick = { modeIndex = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = { Icon(Icons.Rounded.EventRepeat, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("tab_suggest_time")
-                ) {
-                    Text("Suggest Time")
-                }
-                SegmentedButton(
-                    selected = modeIndex == 1,
-                    onClick = { modeIndex = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = { Icon(Icons.Rounded.DoNotDisturbAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("tab_refuse_task")
-                ) {
-                    Text("Refuse Task")
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                RelaySectionEyebrow("Response Options")
+                Text(
+                    text = "Respond to Task",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "\"${task.title}\" • Due ${RelayFormatters.formatDateTime(task.dueAt)}",
+                    style = RelayTypeTokens.TabularCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
+
+            RelaySegmentedBar(
+                options = listOf(0, 1),
+                selected = modeIndex,
+                labelOf = { if (it == 0) "Suggest New Time" else "Refuse Task" },
+                accentOf = { if (it == 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary },
+                onSelect = { modeIndex = it },
+                modifier = Modifier.testTag("respond_mode_bar")
+            )
 
             if (modeIndex == 0) {
-                Text("Proposed New Due Date & Time", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showDatePicker = true },
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
+                RelaySolidCard {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(RelayFormatters.formatDateOnlyMillis(proposedMillis))
-                    }
-                    OutlinedButton(
-                        onClick = { showTimePicker = true },
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                    ) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(RelayFormatters.formatTimeOnlyMillis(proposedMillis))
+                        RelaySectionEyebrow("Proposed Due Date & Time")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RelayTonalButton(
+                                onClick = { showDatePicker = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Icon(Icons.Outlined.CalendarMonth, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(RelayFormatters.formatDateOnlyMillis(proposedMillis), maxLines = 1)
+                            }
+                            RelayTonalButton(
+                                onClick = { showTimePicker = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(RelayFormatters.formatTimeOnlyMillis(proposedMillis), maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
 
-            OutlinedTextField(
+            RelayTextField(
                 value = reason,
                 onValueChange = { if (it.length <= 240) reason = it },
-                label = {
-                    Text(if (modeIndex == 0) "Note for ${task.assignerName} (optional)" else "Reason for refusing (optional)")
-                },
-                placeholder = {
-                    Text(
-                        if (modeIndex == 0) "e.g. Finishing a meeting, can wrap up by 7 PM"
-                        else "e.g. Out of town today"
-                    )
-                },
+                label = if (modeIndex == 0) "Note for ${task.assignerName} (optional)" else "Reason for refusing (optional)",
+                placeholder = if (modeIndex == 0) "e.g. Finishing a meeting, can wrap up by 7 PM" else "e.g. Out of town today",
+                singleLine = false,
                 maxLines = 3,
-                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("respond_reason_input")
             )
 
             if (modeIndex == 0) {
-                Button(
+                RelayPrimaryButton(
                     onClick = { onProposeNewTime(proposedMillis, reason.trim()) },
                     enabled = !busy,
-                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(52.dp)
                         .testTag("confirm_suggest_time_button")
                 ) {
-                    Icon(Icons.Rounded.EventRepeat, contentDescription = null)
+                    Icon(Icons.Outlined.EventRepeat, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Send New Due Time Proposal")
                 }
             } else {
-                Button(
+                RelayPrimaryButton(
                     onClick = { onRefuse(reason.trim()) },
                     enabled = !busy,
-                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(52.dp)
                         .testTag("confirm_refuse_button")
                 ) {
-                    Icon(Icons.Rounded.DoNotDisturbAlt, contentDescription = null)
+                    Icon(Icons.Outlined.DoNotDisturbOn, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Refuse Task & Notify ${task.assignerName}")
                 }
@@ -243,49 +243,74 @@ fun ReassignTaskSheet(
     onDismiss: () -> Unit,
     onReassign: (newAssigneeId: String, newDueAtMillis: Long) -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedAssigneeId by remember {
+    // Strictly enforce assigning only to teammates (never self)
+    val eligibleTeammates = group.memberUids.filter { it != currentUserId }
+    var selectedAssigneeId by rememberSaveable(task.id, group.id) {
         mutableStateOf(
-            group.memberUids.firstOrNull { it != task.assigneeId } ?: group.memberUids.firstOrNull().orEmpty()
+            eligibleTeammates.firstOrNull { it != task.assigneeId }
+                ?: eligibleTeammates.firstOrNull().orEmpty()
         )
     }
-    var dueAtMillis by remember {
+    var dueAtMillis by rememberSaveable(task.id) {
         mutableLongStateOf(maxOf(task.dueMillis(), System.currentTimeMillis() + 60 * 60 * 1000L))
     }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = appearance.sheetCornerRadius, topEnd = appearance.sheetCornerRadius)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Reassign Task", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                text = "Pick a teammate in ${group.name} and confirm the due time for \"${task.title}\".",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                RelaySectionEyebrow(group.name)
+                Text(
+                    text = "Reassign Task",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Pick another teammate and confirm the updated due time for \"${task.title}\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                group.memberUids.forEach { uid ->
-                    val name = group.memberDisplayName(uid)
-                    FilterChip(
-                        selected = selectedAssigneeId == uid,
-                        onClick = { selectedAssigneeId = uid },
-                        label = { Text(if (uid == currentUserId) "$name (You)" else name) },
-                        shape = CircleShape
+            if (eligibleTeammates.isEmpty()) {
+                RelaySolidCard(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                ) {
+                    Text(
+                        text = "No other teammates are in ${group.name} yet. Invite someone before reassigning.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(14.dp)
                     )
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    eligibleTeammates.forEach { uid ->
+                        RelayChip(
+                            selected = selectedAssigneeId == uid,
+                            onClick = { selectedAssigneeId = uid },
+                            label = group.memberDisplayName(uid)
+                        )
+                    }
                 }
             }
 
@@ -293,29 +318,34 @@ fun ReassignTaskSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
+                RelayTonalButton(
                     onClick = { showDatePicker = true },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
-                    Text(RelayFormatters.formatDateOnlyMillis(dueAtMillis))
+                    Icon(Icons.Outlined.CalendarMonth, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(RelayFormatters.formatDateOnlyMillis(dueAtMillis), maxLines = 1)
                 }
-                OutlinedButton(
+                RelayTonalButton(
                     onClick = { showTimePicker = true },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
-                    Text(RelayFormatters.formatTimeOnlyMillis(dueAtMillis))
+                    Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(RelayFormatters.formatTimeOnlyMillis(dueAtMillis), maxLines = 1)
                 }
             }
 
-            Button(
+            RelayPrimaryButton(
                 onClick = { onReassign(selectedAssigneeId, dueAtMillis) },
-                enabled = !busy && selectedAssigneeId.isNotBlank(),
-                shape = CircleShape,
+                enabled = !busy && selectedAssigneeId.isNotBlank() && eligibleTeammates.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
                     .testTag("confirm_reassign_button")
             ) {
                 Text("Reassign & Notify")
@@ -346,142 +376,386 @@ fun ReassignTaskSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Rich, solid-card Task Detail Sheet featuring:
+ * - Solid Hero Status Banner with top importance stripe & live tabular countdown/timing pill
+ * - Visual Handoff Card (Assigner -> Assignee + Team)
+ * - 3-Step Visual Progress Timeline (Assigned -> Due -> Outcome)
+ * - Solid Grouped Delivery & Policy Card
+ * - Adaptive Action Dock
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TaskDetailSheet(
     task: SharedTask,
     currentUserId: String,
     nowMillis: Long,
+    isLeftTeam: Boolean = false,
     onDismiss: () -> Unit,
     onComplete: () -> Unit,
     onRespond: () -> Unit,
     onNudgeNow: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isAssignee = task.assigneeId == currentUserId
     val isAssigner = task.assignerId == currentUserId
     val status = task.statusEnum()
+    val importance = task.importanceEnum()
+    val impAccent = importanceAccentColor(importance)
+    val isOverdue = !isLeftTeam && task.isOverdue(nowMillis)
+
+    val statusColor = when {
+        isLeftTeam -> MaterialTheme.colorScheme.error
+        status == TaskStatus.COMPLETED -> Color(0xFF16A34A)
+        status == TaskStatus.REFUSED -> MaterialTheme.colorScheme.error
+        status == TaskStatus.RESCHEDULE_PROPOSED -> Color(0xFFF59E0B)
+        else -> if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = appearance.sheetCornerRadius, topEnd = appearance.sheetCornerRadius)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // 1. Solid Hero Status & Editorial Title Card
+            RelaySolidCard(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                borderColor = if (isOverdue) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.outlineVariant
             ) {
-                ImportanceBadge(task.importanceEnum())
-                SmallIconPill(
-                    icon = categoryIcon(task.categoryEnum()),
-                    text = task.categoryEnum().label,
-                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    content = MaterialTheme.colorScheme.onSurface
+                // Crisp importance accent top bar
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(impAccent)
                 )
-                SmallIconPill(
-                    icon = Icons.Rounded.Schedule,
-                    text = task.cadenceEnum().label,
-                    container = MaterialTheme.colorScheme.primaryContainer,
-                    content = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
 
-            Text(text = task.title, style = MaterialTheme.typography.headlineSmall)
-            if (task.description.isNotBlank()) {
-                Text(
-                    text = task.description,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    DetailRow("Team", task.groupName)
-                    DetailRow("Assigned By", task.assignerName)
-                    DetailRow("Assigned To", task.assigneeName)
-                    DetailRow("Assigned On", RelayFormatters.formatDateTime(task.createdAt))
-                    DetailRow("Status", status.label)
-                    DetailRow("Due Time", RelayFormatters.formatDateTime(task.dueAt))
-                    if (status != TaskStatus.COMPLETED) {
-                        DetailRow("Countdown", RelayFormatters.formatDueRelative(task.dueMillis(), nowMillis))
-                    }
-                    DetailRow(
-                        "Delivery Alert",
-                        if (task.notifyImmediately) "Immediate lockscreen alert" else "Quiet assignment (no alert)"
-                    )
-                    DetailRow(
-                        "Refusal / Reschedule",
-                        if (task.allowRefusal) "Allowed by assigner" else "Mandatory (locked)"
-                    )
-                    DetailRow(
-                        "Persistent Overdue",
-                        if (task.persistentOverdueEnabled) {
-                            "Every ${task.intervalMinutesInt()} min after due time"
-                        } else {
-                            "Off"
+                    // Status & Metadata Badges
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isLeftTeam) {
+                            SmallIconPill(
+                                icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                                text = "Left Team",
+                                container = MaterialTheme.colorScheme.errorContainer,
+                                content = MaterialTheme.colorScheme.onErrorContainer
+                            )
                         }
-                    )
-                    if (task.overdueNudgeMessage.isNotBlank()) {
-                        DetailRow("Overdue Note", "\"${task.overdueNudgeMessage}\"")
-                    }
-                    if (task.completedAt != null) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        DetailRow(
-                            "Completed Timing",
-                            RelayFormatters.formatCompletionTiming(task.completedAt, task.dueAt)
+                        ImportanceBadge(importance)
+                        SmallIconPill(
+                            icon = categoryIcon(task.categoryEnum()),
+                            text = task.categoryEnum().label,
+                            container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            content = MaterialTheme.colorScheme.onSurface
                         )
+                        SmallIconPill(
+                            icon = Icons.Outlined.Repeat,
+                            text = task.cadenceEnum().label,
+                            container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            content = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            color = statusColor.copy(alpha = 0.14f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = when {
+                                    isLeftTeam -> "Disabled"
+                                    isOverdue && status == TaskStatus.PENDING -> "Overdue"
+                                    else -> status.label
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = statusColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
-                    if (!task.refusalReason.isNullOrBlank()) {
-                        DetailRow("Refusal Note", "\"${task.refusalReason}\"")
+
+                    // Editorial Title + Description
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = task.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (task.description.isNotBlank()) {
+                            Text(
+                                text = task.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    if (task.proposedDueAt != null) {
-                        DetailRow("Proposed Time", RelayFormatters.formatDateTime(task.proposedDueAt))
+
+                    // Live Tabular Countdown / Completion Timing Callout
+                    Surface(
+                        color = statusColor.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, statusColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (status == TaskStatus.COMPLETED) Icons.Outlined.CheckCircle else Icons.Outlined.Alarm,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (status == TaskStatus.COMPLETED && task.completedAt != null) {
+                                    RelayFormatters.formatCompletionTiming(task.completedAt, task.dueAt)
+                                } else {
+                                    RelayFormatters.formatDueRelative(task.dueMillis(), nowMillis)
+                                },
+                                style = RelayTypeTokens.TabularCaption.copy(fontWeight = FontWeight.Bold),
+                                color = statusColor
+                            )
+                        }
                     }
                 }
             }
 
-            if (isAssignee && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)) {
+            // 2. Visual Handoff Card (Assigner -> Assignee + Team)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RelaySectionEyebrow("Assignment Handoff")
+                RelaySolidCard {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            HandoffPersonPill(
+                                role = "FROM",
+                                name = if (isAssigner) "${task.assignerName} (You)" else task.assignerName,
+                                accent = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "assigned to",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            HandoffPersonPill(
+                                role = "TO",
+                                name = if (isAssignee) "${task.assigneeName} (You)" else task.assigneeName,
+                                accent = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        RelayCardDivider(modifier = Modifier.padding(horizontal = 0.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Groups,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "Team",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = task.groupName,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Visual 3-Step Progress Timeline
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RelaySectionEyebrow("Timeline")
+                RelaySolidCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        TimelineMilestoneRow(
+                            title = "Assigned by ${task.assignerName}",
+                            timestamp = RelayFormatters.formatDateTime(task.createdAt),
+                            dotColor = MaterialTheme.colorScheme.primary,
+                            showBottomLine = true
+                        )
+                        TimelineMilestoneRow(
+                            title = "Scheduled Due Deadline",
+                            timestamp = RelayFormatters.formatDateTime(task.dueAt),
+                            dotColor = if (isOverdue && status != TaskStatus.COMPLETED) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.secondary,
+                            showBottomLine = true
+                        )
+                        val (outcomeTitle, outcomeTime) = when (status) {
+                            TaskStatus.COMPLETED -> "Completed by ${task.assigneeName}" to RelayFormatters.formatDateTime(task.completedAt)
+                            TaskStatus.REFUSED -> "Refused by ${task.assigneeName}" to (task.refusalReason?.takeIf { it.isNotBlank() }?.let { "\"$it\"" } ?: "No reason provided")
+                            TaskStatus.RESCHEDULE_PROPOSED -> "New Time Suggested" to RelayFormatters.formatDateTime(task.proposedDueAt)
+                            TaskStatus.PENDING -> "Awaiting Completion" to if (isOverdue) "Past due — reminders active" else "In progress"
+                        }
+                        TimelineMilestoneRow(
+                            title = outcomeTitle,
+                            timestamp = outcomeTime,
+                            dotColor = statusColor,
+                            showBottomLine = false
+                        )
+                    }
+                }
+            }
+
+            // 4. Solid Grouped Delivery & Policy Card
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RelaySectionEyebrow("Delivery & Rules")
+                RelaySolidCard {
+                    RelayGroupedRow(
+                        icon = if (task.notifyImmediately) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
+                        title = "Delivery Mode",
+                        subtitle = if (task.notifyImmediately) "Immediate lockscreen alert" else "Quiet assignment (no alert)",
+                        iconTint = if (task.notifyImmediately) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        showChevron = false
+                    )
+                    RelayCardDivider()
+                    RelayGroupedRow(
+                        icon = if (task.allowRefusal) Icons.Outlined.EventRepeat else Icons.Outlined.Lock,
+                        title = "Refusal & Reschedule",
+                        subtitle = if (task.allowRefusal) "Allowed — assignee can refuse or suggest a new time" else "Locked — mandatory task",
+                        iconTint = if (task.allowRefusal) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        showChevron = false
+                    )
+                    RelayCardDivider()
+                    RelayGroupedRow(
+                        icon = Icons.Outlined.Alarm,
+                        title = "Persistent Overdue Reminders",
+                        subtitle = if (task.persistentOverdueEnabled) {
+                            val base = "Repeats every ${task.intervalMinutesInt()} min after due time"
+                            if (task.overdueNudgeMessage.isNotBlank()) "$base • \"${task.overdueNudgeMessage}\"" else base
+                        } else {
+                            "Disabled"
+                        },
+                        iconTint = if (task.persistentOverdueEnabled) Color(0xFFFB8C00) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        showChevron = false
+                    )
+                    if (!task.refusalReason.isNullOrBlank() && status != TaskStatus.REFUSED) {
+                        RelayCardDivider()
+                        RelayGroupedRow(
+                            icon = Icons.Outlined.EventRepeat,
+                            title = "Assignee Note",
+                            subtitle = "\"${task.refusalReason}\"",
+                            iconTint = MaterialTheme.colorScheme.tertiary,
+                            showChevron = false
+                        )
+                    }
+                }
+            }
+
+            // 5. Left-Team Disabled Notice + Policy-Driven Action Dock
+            if (isLeftTeam) {
+                RelaySolidCard(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "You left ${task.groupName}. Completing, nudging, and reminders are disabled — you can safely delete this task.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            val canComplete = TaskAccessPolicy.canCompleteTask(task, currentUserId, isLeftTeam)
+            val canRespond = TaskAccessPolicy.canRespondToTask(task, currentUserId, isLeftTeam)
+            val canManageSent = TaskAccessPolicy.canManageSentTask(task, currentUserId, isLeftTeam)
+            val canDeleteTask = TaskAccessPolicy.canDeleteTask(task, currentUserId, isLeftTeam)
+
+            if (canComplete || canRespond) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            onComplete()
-                            onDismiss()
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier.weight(1f).height(50.dp)
-                    ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Complete")
+                    if (canComplete) {
+                        RelayPrimaryButton(
+                            onClick = {
+                                onComplete()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("detail_complete_button")
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Complete")
+                        }
                     }
-                    if (task.allowRefusal) {
-                        FilledTonalButton(
+                    if (canRespond) {
+                        RelayTonalButton(
                             onClick = {
                                 onDismiss()
                                 onRespond()
                             },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f).height(50.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("detail_respond_button")
                         ) {
                             Text("Refuse / Time")
                         }
@@ -489,40 +763,40 @@ fun TaskDetailSheet(
                 }
             }
 
-            val canDeleteTask = isAssigner ||
-                (isAssignee && (status == TaskStatus.COMPLETED || status == TaskStatus.REFUSED))
-            if (isAssigner || canDeleteTask) {
+            val showNudge = canManageSent && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)
+            if (showNudge || canDeleteTask) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isAssigner && (status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED)) {
-                        FilledTonalButton(
+                    if (showNudge) {
+                        RelayTonalButton(
                             onClick = {
                                 onNudgeNow()
                                 onDismiss()
                             },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f).height(48.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("detail_nudge_button")
                         ) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Nudge Now")
                         }
                     }
                     if (canDeleteTask) {
-                        OutlinedButton(
+                        RelayOutlinedButton(
                             onClick = onDelete,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            contentColor = MaterialTheme.colorScheme.error,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("delete_task_button")
                         ) {
-                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Delete")
+                            Text(if (isLeftTeam) "Delete Task" else "Delete")
                         }
                     }
                 }
@@ -534,25 +808,95 @@ fun TaskDetailSheet(
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+private fun HandoffPersonPill(
+    role: String,
+    name: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = RelayFormatters.initials(name),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = accent
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = role,
+                style = RelayTypeTokens.SectionEyebrow,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineMilestoneRow(
+    title: String,
+    timestamp: String,
+    dotColor: Color,
+    showBottomLine: Boolean
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = if (label.contains("Time") || label == "Countdown") MonoFontFamily else MaterialTheme.typography.bodyMedium.fontFamily,
-                fontWeight = FontWeight.Medium
-            ),
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(16.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            if (showBottomLine) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(32.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = if (showBottomLine) 12.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = timestamp,
+                style = RelayTypeTokens.TabularCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

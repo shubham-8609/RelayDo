@@ -59,9 +59,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -107,18 +107,18 @@ fun TouchSlideBottomNavBar(
     var hoveredIndex by remember { mutableIntStateOf(selectedIndex) }
 
     val targetPillPos = if (isDragging) dragPositionFloat else selectedIndex.toFloat()
-    val animatedPillPos by animateFloatAsState(
+    val animatedPillPosState = animateFloatAsState(
         targetValue = targetPillPos,
         animationSpec = if (isDragging) {
-            spring(dampingRatio = 0.85f, stiffness = 1100f)
+            spring(dampingRatio = 0.86f, stiffness = 920f)
         } else {
-            spring(dampingRatio = 0.68f, stiffness = 420f)
+            spring(dampingRatio = 0.76f, stiffness = 360f)
         },
         label = "slidingTabPillPos"
     )
-    val pillLiftScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.07f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 500f),
+    val pillLiftScaleState = animateFloatAsState(
+        targetValue = if (isDragging) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 420f),
         label = "slidingPillScale"
     )
 
@@ -155,7 +155,9 @@ fun TouchSlideBottomNavBar(
                                 isDragging = false
                                 val releaseTab = tabs[currentTarget]
                                 if (releaseTab != currentTab) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (appearance.hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     onSelectTab(releaseTab)
                                 }
                                 break
@@ -173,7 +175,9 @@ fun TouchSlideBottomNavBar(
                             if (newIdx != currentTarget) {
                                 currentTarget = newIdx
                                 hoveredIndex = newIdx
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (appearance.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
                             if (moved) {
                                 dragPositionFloat = ((currentX / barWidthPx) * tabs.size - 0.5f)
@@ -191,43 +195,51 @@ fun TouchSlideBottomNavBar(
             } else {
                 CircleShape
             }
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val glassPillBorder = remember(isDark, primaryColor) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isDark) 0.42f else 0.90f),
+                        primaryColor.copy(alpha = if (isDark) 0.30f else 0.24f),
+                        Color.White.copy(alpha = if (isDark) 0.14f else 0.52f)
+                    )
+                )
+            }
 
-            // Sliding Liquid Glass / Expressive Active Lens Indicator
+            // Sliding Active Lens Indicator — reads animated states strictly in Layout & Draw phases!
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((animatedPillPos * slotWidthPx).roundToInt(), 0) }
+                    .offset { IntOffset((animatedPillPosState.value * slotWidthPx).roundToInt(), 0) }
                     .width(slotWidth)
                     .fillMaxHeight()
                     .padding(horizontal = 4.dp, vertical = 3.dp)
-                    .scale(pillLiftScale)
-                    .clip(lensShape)
+                    .graphicsLayer {
+                        val s = pillLiftScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .then(
                         if (useFloatingGlass) {
                             Modifier
+                                .clip(lensShape)
                                 .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            if (isDark) Color.White.copy(alpha = if (isDragging) 0.24f else 0.16f)
-                                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
-                                            MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.18f)
-                                        )
+                                    primaryColor.copy(
+                                        alpha = if (isDragging) {
+                                            if (isDark) 0.24f else 0.18f
+                                        } else {
+                                            if (isDark) 0.18f else 0.14f
+                                        }
                                     )
                                 )
-                                .border(
-                                    width = if (isDragging) 1.25.dp else 0.85.dp,
-                                    brush = Brush.linearGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = if (isDark) 0.55f else 0.92f),
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                            Color.White.copy(alpha = if (isDark) 0.22f else 0.65f)
-                                        )
-                                    ),
-                                    shape = lensShape
-                                )
+                                .border(width = 0.85.dp, brush = glassPillBorder, shape = lensShape)
                         } else if (appearance.isMiui) {
-                            Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+                            Modifier
+                                .clip(lensShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
                         } else {
-                            Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                            Modifier
+                                .clip(lensShape)
+                                .background(MaterialTheme.colorScheme.secondaryContainer)
                         }
                     )
             )
@@ -249,8 +261,8 @@ fun TouchSlideBottomNavBar(
                         },
                         label = "tabTint_$idx"
                     )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (highlighted && isDragging) 1.14f else if (highlighted) 1.04f else 0.96f,
+                    val iconScaleState = animateFloatAsState(
+                        targetValue = if (highlighted && isDragging) 1.12f else if (highlighted) 1.03f else 0.96f,
                         animationSpec = spring(dampingRatio = 0.62f, stiffness = 500f),
                         label = "tabScale_$idx"
                     )
@@ -259,7 +271,11 @@ fun TouchSlideBottomNavBar(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .scale(iconScale)
+                            .graphicsLayer {
+                                val s = iconScaleState.value
+                                scaleX = s
+                                scaleY = s
+                            }
                             .testTag("nav_bar_${tab.name.lowercase()}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -276,7 +292,9 @@ fun TouchSlideBottomNavBar(
                                 fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = tint,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -301,10 +319,19 @@ fun TouchSlideBottomNavBar(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .liquidGlassSurface(
+                    .liquidGlassShaderSurface(
                         shape = outerShape,
+                        cornerRadiusDp = if (appearance.isMiui && !appearance.liquidGlassEnabled) 24.dp else 32.dp,
                         elevation = 18.dp,
-                        tintAlpha = if (appearance.liquidGlassEnabled) 0.44f else 0.62f
+                        tintAlpha = if (appearance.liquidGlassEnabled) 0.42f else 0.56f,
+                        focalY = 0.35f,
+                        dropletWidthFraction = 0.90f / tabs.size.toFloat(),
+                        focalXProvider = {
+                            ((animatedPillPosState.value + 0.5f) / tabs.size.toFloat()).coerceIn(0.08f, 0.92f)
+                        },
+                        refractionIntensityProvider = {
+                            if (isDragging) 1.32f else 1.0f
+                        }
                     )
                     .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("glassy_nav_bar")
@@ -440,11 +467,16 @@ fun SlidableToastHost(
         val onContainer = MaterialTheme.colorScheme.onSurface
         val shape = if (appearance.isMiui) RoundedCornerShape(18.dp) else RoundedCornerShape(24.dp)
 
+        val animatedDragX by animateFloatAsState(
+            targetValue = dragOffsetX,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+            label = "toastDragX"
+        )
         val toastModifier = Modifier
             .widthIn(max = 520.dp)
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+            .offset { IntOffset(animatedDragX.roundToInt(), 0) }
             .draggable(
                 orientation = Orientation.Horizontal,
                 state = rememberDraggableState { delta ->

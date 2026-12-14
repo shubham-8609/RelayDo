@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 object BackgroundSyncScheduler {
     private const val REQUEST_CODE = 77_001
     private const val ACTION_BG_SYNC = "com.example.ACTION_BACKGROUND_TASK_SYNC"
-    private const val INTERVAL_MS = 60_000L
+    private const val INTERVAL_MS = 45_000L
 
     fun scheduleNext(context: Context, delayMs: Long = INTERVAL_MS) {
         val appContext = context.applicationContext
@@ -54,6 +54,7 @@ class BackgroundTaskSyncReceiver : BroadcastReceiver() {
         val currentUser = Firebase.auth.currentUser
         if (currentUser == null) {
             BackgroundSyncScheduler.cancel(appContext)
+            RelayDoLiveSyncService.stop(appContext)
             return
         }
 
@@ -87,6 +88,7 @@ class BootRescheduleReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val appContext = context.applicationContext
         if (Firebase.auth.currentUser != null) {
+            RelayDoLiveSyncService.start(appContext)
             BackgroundSyncScheduler.scheduleNext(appContext, delayMs = 15_000L)
             OverdueReminderScheduler.checkAndFireDueNow(appContext)
         }

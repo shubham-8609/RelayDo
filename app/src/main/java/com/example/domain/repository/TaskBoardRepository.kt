@@ -1,0 +1,96 @@
+package com.example.domain.repository
+
+import com.example.data.model.ActivityEvent
+import com.example.data.model.GroupInvite
+import com.example.data.model.GroupType
+import com.example.data.model.SharedTask
+import com.example.data.model.TaskCadence
+import com.example.data.model.TaskCategory
+import com.example.data.model.TaskGroup
+import com.example.data.model.TaskImportance
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Domain repository contract for RelayDo teams, invites, shared tasks, and activity events.
+ *
+ * ViewModels and use cases depend on this interface rather than the concrete Firebase
+ * implementation ([com.example.data.firebase.RelayDoRepository]), enabling clean separation
+ * of concerns, easy backend swaps, and straightforward unit/fake testing.
+ */
+interface TaskBoardRepository {
+
+    // --- Real-Time Reactive Streams ---
+
+    fun observeGroups(): Flow<List<TaskGroup>>
+    fun observeAssignedToMe(): Flow<List<SharedTask>>
+    fun observeAssignedByMe(): Flow<List<SharedTask>>
+    fun observeActivity(): Flow<List<ActivityEvent>>
+
+    // --- User Profile ---
+
+    suspend fun syncCurrentUserProfile(): Result<Unit>
+
+    // --- Teams & Invites ---
+
+    suspend fun createGroup(
+        name: String,
+        type: GroupType,
+        accentIndex: Int
+    ): Result<TaskGroup>
+
+    suspend fun revokeInviteLink(group: TaskGroup): Result<Unit>
+    suspend fun regenerateInviteLink(group: TaskGroup): Result<String>
+    suspend fun lookupInvite(rawCodeOrLink: String): Result<GroupInvite>
+    suspend fun joinGroupByInvite(invite: GroupInvite): Result<Unit>
+    suspend fun leaveGroup(groupId: String): Result<Unit>
+    suspend fun deleteGroup(group: TaskGroup): Result<Unit>
+
+    // --- Shared Tasks ---
+
+    suspend fun createTask(
+        group: TaskGroup,
+        assigneeId: String,
+        title: String,
+        description: String,
+        importance: TaskImportance,
+        category: TaskCategory,
+        cadence: TaskCadence,
+        dueAtMillis: Long,
+        allowRefusal: Boolean,
+        notifyImmediately: Boolean,
+        persistentOverdueEnabled: Boolean,
+        overdueIntervalMinutes: Int,
+        overdueNudgeMessage: String
+    ): Result<String>
+
+    suspend fun completeTask(task: SharedTask): Result<Unit>
+    suspend fun refuseTask(task: SharedTask, reason: String): Result<Unit>
+    suspend fun proposeNewDueTime(
+        task: SharedTask,
+        proposedDueAtMillis: Long,
+        reason: String
+    ): Result<Unit>
+
+    suspend fun respondToReschedule(task: SharedTask, approve: Boolean): Result<Unit>
+    suspend fun sendManualNudge(task: SharedTask): Result<Unit>
+    suspend fun reassignTask(
+        task: SharedTask,
+        group: TaskGroup,
+        newAssigneeId: String,
+        newDueAtMillis: Long
+    ): Result<Unit>
+
+    suspend fun deleteTask(task: SharedTask): Result<Unit>
+
+    // --- Activity & Notifications ---
+
+    suspend fun markActivityRead(eventId: String): Result<Unit>
+    suspend fun markAllActivityRead(events: List<ActivityEvent>): Result<Unit>
+    suspend fun deleteActivityEvent(eventId: String): Result<Unit>
+    suspend fun clearAllActivity(events: List<ActivityEvent>): Result<Unit>
+
+    // --- One-Shot Background Snapshots ---
+
+    suspend fun fetchUnreadActivitySnapshot(): Result<List<ActivityEvent>>
+    suspend fun fetchAssignedTasksSnapshot(): Result<List<SharedTask>>
+}

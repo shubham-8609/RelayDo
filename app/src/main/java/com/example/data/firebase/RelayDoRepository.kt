@@ -13,6 +13,7 @@ import com.example.data.model.TaskCategory
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskImportance
 import com.example.data.model.TaskStatus
+import com.example.domain.repository.TaskBoardRepository
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -31,7 +32,7 @@ import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
 import java.util.Date
 
-class RelayDoRepository(private val db: FirebaseFirestore) {
+class RelayDoRepository(private val db: FirebaseFirestore) : TaskBoardRepository {
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -65,7 +66,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
 
     // --- User Profile Sync ---
 
-    suspend fun syncCurrentUserProfile(): Result<Unit> {
+    override suspend fun syncCurrentUserProfile(): Result<Unit> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
         val uid = user.uid
         val path = "users/$uid"
@@ -110,7 +111,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
 
     // --- Real-Time Streams ---
 
-    fun observeGroups(): Flow<List<TaskGroup>> = flow {
+    override fun observeGroups(): Flow<List<TaskGroup>> = flow {
         val uid = requireUserId()
         val path = "groups"
         emitAll(
@@ -135,7 +136,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeAssignedToMe(): Flow<List<SharedTask>> = flow {
+    override fun observeAssignedToMe(): Flow<List<SharedTask>> = flow {
         val uid = requireUserId()
         val path = "tasks"
         emitAll(
@@ -169,7 +170,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeAssignedByMe(): Flow<List<SharedTask>> = flow {
+    override fun observeAssignedByMe(): Flow<List<SharedTask>> = flow {
         val uid = requireUserId()
         val path = "tasks"
         emitAll(
@@ -203,7 +204,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeActivity(): Flow<List<ActivityEvent>> = flow {
+    override fun observeActivity(): Flow<List<ActivityEvent>> = flow {
         val uid = requireUserId()
         val path = "activity"
         emitAll(
@@ -230,7 +231,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
 
     // --- Group Operations ---
 
-    suspend fun createGroup(
+    override suspend fun createGroup(
         name: String,
         type: GroupType,
         accentIndex: Int
@@ -299,7 +300,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun revokeInviteLink(group: TaskGroup): Result<Unit> {
+    override suspend fun revokeInviteLink(group: TaskGroup): Result<Unit> {
         val path = "groups/${group.id}"
         return try {
             val uid = requireUserId()
@@ -328,7 +329,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun regenerateInviteLink(group: TaskGroup): Result<String> {
+    override suspend fun regenerateInviteLink(group: TaskGroup): Result<String> {
         val path = "groups/${group.id}"
         return try {
             val uid = requireUserId()
@@ -372,10 +373,10 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun lookupInvite(rawCodeOrLink: String): Result<GroupInvite> {
+    override suspend fun lookupInvite(rawCodeOrLink: String): Result<GroupInvite> {
         val code = RelayFormatters.extractInviteCode(rawCodeOrLink)
         if (!code.matches(Regex("^[A-Z0-9]{6,12}$"))) {
-            return Result.failure(IllegalArgumentException("Enter a valid 6-character invite code or relaydo://join link."))
+            return Result.failure(IllegalArgumentException("Enter a valid 6-character invite code or https://relaydo.app/join link."))
         }
         val path = "invites/$code"
         return try {
@@ -395,7 +396,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun joinGroupByInvite(invite: GroupInvite): Result<Unit> {
+    override suspend fun joinGroupByInvite(invite: GroupInvite): Result<Unit> {
         val path = "groups/${invite.groupId}"
         return try {
             val uid = requireUserId()
@@ -425,7 +426,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun leaveGroup(groupId: String): Result<Unit> {
+    override suspend fun leaveGroup(groupId: String): Result<Unit> {
         val path = "groups/$groupId"
         return try {
             val uid = requireUserId()
@@ -444,9 +445,34 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    override suspend fun deleteGroup(group: TaskGroup): Result<Unit> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            require(group.ownerId == uid) { "Only the team creator can delete this team." }
+            val groupRef = db.collection("groups").document(group.id)
+            val shouldDeleteInvite = !group.inviteRevoked && group.inviteCode.isNotBlank()
+            if (shouldDeleteInvite) {
+                val inviteRef = db.collection("invites").document(group.inviteCode)
+                db.runBatch { batch ->
+                    batch.delete(groupRef)
+                    batch.delete(inviteRef)
+                }.await()
+            } else {
+                groupRef.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Task Operations ---
 
-    suspend fun createTask(
+    override suspend fun createTask(
         group: TaskGroup,
         assigneeId: String,
         title: String,
@@ -466,6 +492,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
             val uid = requireUserId()
             val cleanTitle = title.trim().take(120)
             require(cleanTitle.isNotEmpty()) { "Task title is required." }
+            require(group.memberUids.size >= 2) { "Invite at least one other teammate to ${group.name} before assigning tasks." }
+            require(assigneeId != uid) { "Select another teammate in ${group.name} to assign this task." }
             require(assigneeId in group.memberUids) { "Selected assignee must be a member of ${group.name}." }
 
             val assignerName = currentUserDisplayName()
@@ -534,7 +562,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun completeTask(task: SharedTask): Result<Unit> {
+    override suspend fun completeTask(task: SharedTask): Result<Unit> {
         val path = "tasks/${task.id}"
         return try {
             val uid = requireUserId()
@@ -581,7 +609,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun refuseTask(task: SharedTask, reason: String): Result<Unit> {
+    override suspend fun refuseTask(task: SharedTask, reason: String): Result<Unit> {
         val path = "tasks/${task.id}"
         return try {
             val uid = requireUserId()
@@ -629,7 +657,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun proposeNewDueTime(
+    override suspend fun proposeNewDueTime(
         task: SharedTask,
         proposedDueAtMillis: Long,
         reason: String
@@ -684,7 +712,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun respondToReschedule(task: SharedTask, approve: Boolean): Result<Unit> {
+    override suspend fun respondToReschedule(task: SharedTask, approve: Boolean): Result<Unit> {
         val path = "tasks/${task.id}"
         return try {
             val uid = requireUserId()
@@ -740,7 +768,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun sendManualNudge(task: SharedTask): Result<Unit> {
+    override suspend fun sendManualNudge(task: SharedTask): Result<Unit> {
         val path = "tasks/${task.id}"
         return try {
             val uid = requireUserId()
@@ -786,7 +814,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun reassignTask(
+    override suspend fun reassignTask(
         task: SharedTask,
         group: TaskGroup,
         newAssigneeId: String,
@@ -795,6 +823,8 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         val path = "tasks/${task.id}"
         return try {
             val uid = requireUserId()
+            require(group.memberUids.size >= 2) { "Invite another teammate to ${group.name} before reassigning." }
+            require(newAssigneeId != uid) { "Select another teammate to reassign this task." }
             require(newAssigneeId in group.memberUids) { "Assignee must belong to ${group.name}." }
             val actorName = currentUserDisplayName()
             val newAssigneeName = group.memberDisplayName(newAssigneeId).take(80)
@@ -844,11 +874,53 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteTask(taskId: String): Result<Unit> {
-        val path = "tasks/$taskId"
+    override suspend fun deleteTask(task: SharedTask): Result<Unit> {
+        val path = "tasks/${task.id}"
         return try {
-            requireUserId()
-            db.collection("tasks").document(taskId).delete().await()
+            val uid = requireUserId()
+            require(task.id.isNotBlank()) { "Invalid task ID" }
+            val taskRef = db.collection("tasks").document(task.id)
+
+            // If the assigner deletes a task assigned to a teammate, notify the assignee in real time
+            // (only when the team still exists and both users remain members, per Firestore rules).
+            var shouldNotifyAssignee = false
+            if (uid == task.assignerId && task.assigneeId.isNotBlank() && task.assigneeId != uid && task.groupId.isNotBlank()) {
+                val groupSnap = runCatching {
+                    db.collection("groups").document(task.groupId).get().await()
+                }.getOrNull()
+                val memberUids = (groupSnap?.get("memberUids") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                shouldNotifyAssignee = groupSnap?.exists() == true &&
+                    uid in memberUids &&
+                    task.assigneeId in memberUids
+            }
+
+            if (shouldNotifyAssignee) {
+                val actorName = currentUserDisplayName()
+                val activityRef = db.collection("activity").document()
+                val activityPayload = mapOf(
+                    "recipientUid" to task.assigneeId,
+                    "actorUid" to uid,
+                    "actorName" to actorName,
+                    "groupId" to task.groupId,
+                    "groupName" to task.groupName.take(60),
+                    "taskId" to task.id,
+                    "taskTitle" to task.title.take(120),
+                    "importance" to task.importanceEnum().name,
+                    "notifyImmediately" to true,
+                    "eventType" to ActivityEventType.TASK_DELETED.name,
+                    "message" to "$actorName deleted task \"${task.title}\"".take(240),
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                db.runBatch { batch ->
+                    batch.delete(taskRef)
+                    batch.set(activityRef, activityPayload)
+                }.await()
+            } else {
+                taskRef.delete().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -858,7 +930,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun markActivityRead(eventId: String): Result<Unit> {
+    override suspend fun markActivityRead(eventId: String): Result<Unit> {
         val path = "activity/$eventId"
         return try {
             requireUserId()
@@ -872,7 +944,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun markAllActivityRead(events: List<ActivityEvent>): Result<Unit> {
+    override suspend fun markAllActivityRead(events: List<ActivityEvent>): Result<Unit> {
         val unread = events.filter { !it.read && it.id.isNotBlank() }
         if (unread.isEmpty()) return Result.success(Unit)
         return try {
@@ -891,7 +963,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteActivityEvent(eventId: String): Result<Unit> {
+    override suspend fun deleteActivityEvent(eventId: String): Result<Unit> {
         val path = "activity/$eventId"
         return try {
             requireUserId()
@@ -905,7 +977,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun clearAllActivity(events: List<ActivityEvent>): Result<Unit> {
+    override suspend fun clearAllActivity(events: List<ActivityEvent>): Result<Unit> {
         val deletable = events.filter { it.id.isNotBlank() }
         if (deletable.isEmpty()) return Result.success(Unit)
         return try {
@@ -924,7 +996,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun fetchUnreadActivitySnapshot(): Result<List<ActivityEvent>> {
+    override suspend fun fetchUnreadActivitySnapshot(): Result<List<ActivityEvent>> {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) return Result.success(emptyList())
         return try {
@@ -943,7 +1015,7 @@ class RelayDoRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun fetchAssignedTasksSnapshot(): Result<List<SharedTask>> {
+    override suspend fun fetchAssignedTasksSnapshot(): Result<List<SharedTask>> {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) return Result.success(emptyList())
         return try {

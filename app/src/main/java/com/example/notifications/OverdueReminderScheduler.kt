@@ -47,17 +47,49 @@ data class OverdueReminderEntry(
     }
 }
 
+data class PendingTaskSnapshot(
+    val count: Int = 0,
+    val topTitle: String = "",
+    val topImportance: TaskImportance = TaskImportance.MEDIUM
+)
+
 object OverdueReminderScheduler {
     private const val PREFS_NAME = "relaydo_overdue_reminders"
+    private const val SNAPSHOT_PREFS = "relaydo_pending_snapshot"
     const val EXTRA_TASK_ID = "extra_task_id"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun snapshotPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+
+    fun savePendingSnapshot(context: Context, assignedTasks: List<SharedTask>) {
+        val active = assignedTasks.filter { task ->
+            task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED
+        }
+        val mostImportant = active.minByOrNull { it.importanceEnum().ordinal }
+        snapshotPrefs(context).edit()
+            .putInt("count", active.size)
+            .putString("topTitle", mostImportant?.title.orEmpty())
+            .putString("topImportance", mostImportant?.importance ?: TaskImportance.MEDIUM.name)
+            .apply()
+    }
+
+    fun readPendingSnapshot(context: Context): PendingTaskSnapshot {
+        val sp = snapshotPrefs(context)
+        return PendingTaskSnapshot(
+            count = sp.getInt("count", 0),
+            topTitle = sp.getString("topTitle", "").orEmpty(),
+            topImportance = TaskImportance.fromRaw(sp.getString("topImportance", null))
+        )
+    }
+
     fun notificationIdFor(taskId: String): Int = 50_000 + (taskId.hashCode() and 0x7FFF)
 
     fun syncAssignedTasks(context: Context, assignedTasks: List<SharedTask>) {
         val appContext = context.applicationContext
+        savePendingSnapshot(appContext, assignedTasks)
         val store = prefs(appContext)
         val existingKeys = store.all.keys.toSet()
 
@@ -162,6 +194,8 @@ object OverdueReminderScheduler {
         val appContext = context.applicationContext
         val keys = prefs(appContext).all.keys.toList()
         keys.forEach { cancelReminder(appContext, it) }
+        snapshotPrefs(appContext).edit().clear().apply()
+        WorkManagerReminderScheduler.cancel(appContext)
     }
 
     private fun scheduleAlarm(context: Context, taskId: String, triggerAtMillis: Long) {

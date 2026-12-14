@@ -1,11 +1,10 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.firebase.RelayDoRepository
 import com.example.data.model.ActivityEvent
-import com.example.data.model.ActivityEventType
 import com.example.data.model.GroupInvite
 import com.example.data.model.GroupType
 import com.example.data.model.SharedTask
@@ -13,9 +12,13 @@ import com.example.data.model.TaskCadence
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskImportance
+import com.example.data.model.TaskStatus
 import com.example.data.model.UiState
+import com.example.domain.policy.TaskAccessPolicy
+import com.example.domain.repository.TaskBoardRepository
 import com.example.notifications.BackgroundSyncScheduler
 import com.example.notifications.OverdueReminderScheduler
+import com.example.notifications.RelayDoLiveSyncService
 import com.example.notifications.RelayDoNotificationManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -29,14 +32,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+@Immutable
+data class RelayWorkspaceSummary(
+    val isLoading: Boolean = true,
+    val activeInboxCount: Int = 0,
+    val overdueInboxCount: Int = 0,
+    val activeSentCount: Int = 0,
+    val teamsCount: Int = 0,
+    val unreadAlertsCount: Int = 0,
+    val completedTotalCount: Int = 0,
+    val allTasksMap: Map<String, SharedTask> = emptyMap(),
+    val allTasksList: List<SharedTask> = emptyList(),
+    val statusSubtitle: String = "Syncing your workspace…"
+)
+
 class RelayDoViewModel(
     private val appContext: Context,
-    private val repository: RelayDoRepository,
+    private val repository: TaskBoardRepository,
     val currentUserId: String
 ) : ViewModel() {
 
@@ -55,22 +73,84 @@ class RelayDoViewModel(
     private val _inviteLookupError = MutableStateFlow<String?>(null)
     val inviteLookupError: StateFlow<String?> = _inviteLookupError.asStateFlow()
 
-    private var initialActivitySeeded = false
-
     val groupsState: StateFlow<UiState<List<TaskGroup>>> =
-        repository.observeGroups().toUiStateFlow("Failed to load groups")
+        repository.observeGroups().toUiStateFlow("Failed to load groups", eager = true)
 
     val inboxTasksState: StateFlow<UiState<List<SharedTask>>> =
-        repository.observeAssignedToMe().toUiStateFlow("Failed to load assigned tasks")
+        repository.observeAssignedToMe().toUiStateFlow("Failed to load assigned tasks", eager = true)
 
     val sentTasksState: StateFlow<UiState<List<SharedTask>>> =
-        repository.observeAssignedByMe().toUiStateFlow("Failed to load sent tasks")
+        repository.observeAssignedByMe().toUiStateFlow("Failed to load sent tasks", eager = true)
 
     val activityState: StateFlow<UiState<List<ActivityEvent>>> =
-        repository.observeActivity().toUiStateFlow("Failed to load activity")
+        repository.observeActivity().toUiStateFlow("Failed to load activity", eager = true)
+
+    val workspaceSummary: StateFlow<RelayWorkspaceSummary> = combine(
+        groupsState,
+        inboxTasksState,
+        sentTasksState,
+        activityState,
+        nowMillis
+    ) { groupsUi, inboxUi, sentUi, activityUi, now ->
+        val loading = inboxUi is UiState.Loading && sentUi is UiState.Loading
+        val groupsLoaded = groupsUi is UiState.Success
+        val groups = (groupsUi as? UiState.Success)?.data.orEmpty()
+        val activeGroupIds = groups.map { it.id }.toSet()
+        val inbox = (inboxUi as? UiState.Success)?.data.orEmpty()
+        val sent = (sentUi as? UiState.Success)?.data.orEmpty()
+        val activity = (activityUi as? UiState.Success)?.data.orEmpty()
+
+        val allMap = LinkedHashMap<String, SharedTask>(inbox.size + sent.size)
+        inbox.forEach { allMap[it.id] = it }
+        sent.forEach { allMap[it.id] = it }
+        val allList = allMap.values.toList()
+
+        val activeInbox = inbox.count { task ->
+            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+                (task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED)
+        }
+        val overdueInbox = inbox.count { task ->
+            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+                task.isOverdue(now)
+        }
+        val activeSent = sent.count { task ->
+            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+                (task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED)
+        }
+        val completedTotal = allList.count { it.statusEnum() == TaskStatus.COMPLETED }
+        val unreadAlerts = activity.count { !it.read }
+
+        val subtitle = when {
+            loading -> "Syncing your workspace…"
+            overdueInbox > 0 -> "$activeInbox active • $overdueInbox overdue"
+            activeInbox > 0 && activeSent > 0 -> "$activeInbox active • $activeSent assigned"
+            activeInbox > 0 -> "$activeInbox active task${if (activeInbox == 1) "" else "s"}"
+            activeSent > 0 -> "All caught up • $activeSent assigned"
+            groups.isNotEmpty() -> "All caught up • ${groups.size} team${if (groups.size == 1) "" else "s"}"
+            else -> "Ready to relay tasks"
+        }
+
+        RelayWorkspaceSummary(
+            isLoading = loading,
+            activeInboxCount = activeInbox,
+            overdueInboxCount = overdueInbox,
+            activeSentCount = activeSent,
+            teamsCount = groups.size,
+            unreadAlertsCount = unreadAlerts,
+            completedTotalCount = completedTotal,
+            allTasksMap = allMap,
+            allTasksList = allList,
+            statusSubtitle = subtitle
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = RelayWorkspaceSummary()
+    )
 
     init {
         RelayDoNotificationManager.ensureChannels(appContext)
+        RelayDoLiveSyncService.start(appContext)
         BackgroundSyncScheduler.scheduleNext(appContext, delayMs = 30_000L)
         viewModelScope.launch {
             repository.syncCurrentUserProfile()
@@ -85,11 +165,22 @@ class RelayDoViewModel(
             }
         }
 
-        // Sync assigned tasks with custom persistent overdue scheduler
+        // Sync assigned tasks with custom persistent overdue scheduler (excluding left-team tasks)
         viewModelScope.launch {
-            inboxTasksState.collect { state ->
-                if (state is UiState.Success) {
-                    OverdueReminderScheduler.syncAssignedTasks(appContext, state.data)
+            combine(inboxTasksState, groupsState) { tasksState, currentGroupsState ->
+                tasksState to currentGroupsState
+            }.collect { (tasksState, currentGroupsState) ->
+                if (tasksState is UiState.Success) {
+                    val groupsLoaded = currentGroupsState is UiState.Success
+                    val activeGroupIds = (currentGroupsState as? UiState.Success)
+                        ?.data
+                        ?.map { it.id }
+                        ?.toSet()
+                        .orEmpty()
+                    val activeTeamTasks = tasksState.data.filterNot { task ->
+                        TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded)
+                    }
+                    OverdueReminderScheduler.syncAssignedTasks(appContext, activeTeamTasks)
                     OverdueReminderScheduler.checkAndFireDueNow(appContext)
                 }
             }
@@ -99,33 +190,39 @@ class RelayDoViewModel(
         viewModelScope.launch {
             activityState.collect { state ->
                 if (state is UiState.Success) {
-                    val events = state.data
-                    if (!initialActivitySeeded) {
-                        // Seed already-read events; any unread unseen events also dispatch cleanly
-                        RelayDoNotificationManager.markSeenIds(
-                            appContext,
-                            events.filter { it.read }.map { it.id }
-                        )
-                        events
-                            .filter { !it.read && !RelayDoNotificationManager.hasSeenId(appContext, it.id) }
-                            .forEach { event ->
-                                RelayDoNotificationManager.dispatchActivityEvent(appContext, event)
-                            }
-                        initialActivitySeeded = true
-                    } else {
-                        events
-                            .filter { it.id.isNotBlank() && !it.read && !RelayDoNotificationManager.hasSeenId(appContext, it.id) }
-                            .forEach { event ->
-                                RelayDoNotificationManager.dispatchActivityEvent(appContext, event)
-                            }
-                        RelayDoNotificationManager.markSeenIds(appContext, events.map { it.id })
-                    }
+                    dispatchUnseenActivityEvents(state.data)
                 }
             }
         }
     }
 
-    private fun <T> Flow<T>.toUiStateFlow(fallbackError: String): StateFlow<UiState<T>> =
+    private fun dispatchUnseenActivityEvents(events: List<ActivityEvent>) {
+        // Only mark already-read events as seen without posting; unread events get marked seen
+        // strictly inside dispatchActivityEvent AFTER posting succeeds.
+        val readIds = events.filter { it.read && it.id.isNotBlank() }.map { it.id }
+        if (readIds.isNotEmpty()) {
+            RelayDoNotificationManager.markSeenIds(appContext, readIds)
+        }
+        events
+            .filter { it.id.isNotBlank() && !it.read && !RelayDoNotificationManager.hasSeenId(appContext, it.id) }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            .forEach { event ->
+                RelayDoNotificationManager.dispatchActivityEvent(appContext, event)
+            }
+    }
+
+    fun recheckUnreadNotifications() {
+        val currentEvents = (activityState.value as? UiState.Success)?.data.orEmpty()
+        if (currentEvents.isNotEmpty()) {
+            dispatchUnseenActivityEvents(currentEvents)
+        }
+        RelayDoLiveSyncService.start(appContext)
+    }
+
+    private fun <T> Flow<T>.toUiStateFlow(
+        fallbackError: String,
+        eager: Boolean = false
+    ): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -137,7 +234,7 @@ class RelayDoViewModel(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000L),
+                started = if (eager) SharingStarted.Eagerly else SharingStarted.WhileSubscribed(5_000L),
                 initialValue = UiState.Loading
             )
 
@@ -213,10 +310,32 @@ class RelayDoViewModel(
             val result = repository.leaveGroup(group.id)
             _busyAction.value = false
             result.onSuccess {
-                emitMessage("Left ${group.name}")
+                cancelRemindersForGroup(group.id)
+                emitMessage("Left ${group.name} — its tasks are now disabled and deletable")
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Could not leave group")
             }
+        }
+    }
+
+    fun deleteGroup(group: TaskGroup) {
+        viewModelScope.launch {
+            _busyAction.value = true
+            val result = repository.deleteGroup(group)
+            _busyAction.value = false
+            result.onSuccess {
+                cancelRemindersForGroup(group.id)
+                emitMessage("Deleted team \"${group.name}\"")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Could not delete team")
+            }
+        }
+    }
+
+    private fun cancelRemindersForGroup(groupId: String) {
+        val assigned = (inboxTasksState.value as? UiState.Success)?.data.orEmpty()
+        assigned.filter { it.groupId == groupId }.forEach { task ->
+            OverdueReminderScheduler.cancelReminder(appContext, task.id)
         }
     }
 
@@ -421,10 +540,15 @@ class RelayDoViewModel(
         viewModelScope.launch {
             _busyAction.value = true
             OverdueReminderScheduler.cancelReminder(appContext, task.id)
-            val result = repository.deleteTask(task.id)
+            val result = repository.deleteTask(task)
             _busyAction.value = false
             result.onSuccess {
-                emitMessage("Deleted \"${task.title}\"")
+                val notifiedSuffix = if (currentUserId == task.assignerId && task.assigneeId != currentUserId) {
+                    " — ${task.assigneeName} notified"
+                } else {
+                    ""
+                }
+                emitMessage("Deleted \"${task.title}\"$notifiedSuffix")
                 onDeleted()
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Failed to delete task")
@@ -472,6 +596,7 @@ class RelayDoViewModel(
     }
 
     fun clearLocalRemindersOnSignOut() {
+        RelayDoLiveSyncService.stop(appContext)
         BackgroundSyncScheduler.cancel(appContext)
         OverdueReminderScheduler.clearAllReminders(appContext)
         RelayDoNotificationManager.clearSeenIds(appContext)

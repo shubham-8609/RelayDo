@@ -1,12 +1,16 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -29,23 +33,28 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +62,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -66,23 +76,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ui.theme.LocalAppAppearance
+import com.example.ui.theme.RelayTypeTokens
 
 /**
  * Material 3 Expressive motion curves and directional transitions.
@@ -93,14 +104,14 @@ object RelayMotion {
     val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
     fun tabTransition(forward: Boolean): ContentTransform {
-        val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 5 else -fullWidth / 5 }
-        val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 6 else fullWidth / 6 }
+        val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 6 else -fullWidth / 6 }
+        val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 7 else fullWidth / 7 }
         return (slideInHorizontally(
-            animationSpec = tween(320, easing = EmphasizedDecelerate),
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 340f),
             initialOffsetX = enterOffset
         ) + fadeIn(tween(260, easing = EmphasizedDecelerate))) togetherWith
             (slideOutHorizontally(
-                animationSpec = tween(220, easing = EmphasizedAccelerate),
+                animationSpec = tween(220, easing = StandardEasing),
                 targetOffsetX = exitOffset
             ) + fadeOut(tween(180, easing = EmphasizedAccelerate)))
     }
@@ -108,35 +119,251 @@ object RelayMotion {
     fun screenTransition(enteringOverlay: Boolean): ContentTransform {
         return if (enteringOverlay) {
             (slideInVertically(
-                animationSpec = tween(360, easing = EmphasizedDecelerate),
-                initialOffsetY = { it / 10 }
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f),
+                initialOffsetY = { it / 14 }
             ) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = tween(360, easing = EmphasizedDecelerate)
-            ) + fadeIn(tween(260))) togetherWith
+                initialScale = 0.965f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
+            ) + fadeIn(tween(260, easing = EmphasizedDecelerate))) togetherWith
                 (scaleOut(
-                    targetScale = 0.96f,
-                    animationSpec = tween(240, easing = EmphasizedAccelerate)
-                ) + fadeOut(tween(200)))
+                    targetScale = 0.975f,
+                    animationSpec = tween(220, easing = StandardEasing)
+                ) + fadeOut(tween(180, easing = EmphasizedAccelerate)))
         } else {
             (scaleIn(
-                initialScale = 0.96f,
-                animationSpec = tween(340, easing = EmphasizedDecelerate)
-            ) + fadeIn(tween(260))) togetherWith
+                initialScale = 0.975f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
+            ) + fadeIn(tween(260, easing = EmphasizedDecelerate))) togetherWith
                 (slideOutVertically(
-                    animationSpec = tween(260, easing = EmphasizedAccelerate),
-                    targetOffsetY = { it / 10 }
+                    animationSpec = tween(240, easing = EmphasizedAccelerate),
+                    targetOffsetY = { it / 14 }
                 ) + scaleOut(
-                    targetScale = 0.96f,
-                    animationSpec = tween(240, easing = EmphasizedAccelerate)
-                ) + fadeOut(tween(200)))
+                    targetScale = 0.965f,
+                    animationSpec = tween(220, easing = EmphasizedAccelerate)
+                ) + fadeOut(tween(180, easing = EmphasizedAccelerate)))
         }
     }
 }
 
 /**
- * Ambient refractive mesh backdrop rendered behind the app when Liquid Glass is active
- * so translucent capsules, top bars, and navigation bars visibly refract depth & color.
+ * Unified Design System Primitives (Solid Grouped Card Architecture):
+ * Inspired by clean high-contrast grouped cards with crisp hairline borders,
+ * uppercase Swiss-tracked section eyebrows, and tinted circular/squircle icon badges.
+ */
+@Composable
+fun RelaySectionEyebrow(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    Text(
+        text = text.uppercase(),
+        style = RelayTypeTokens.SectionEyebrow,
+        color = color,
+        modifier = modifier.padding(start = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+fun RelaySolidCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    cornerRadius: Dp? = null,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val appearance = LocalAppAppearance.current
+    val shape = RoundedCornerShape(cornerRadius ?: appearance.cardCornerRadius)
+    val clickMod = if (onClick != null) {
+        Modifier
+            .clip(shape)
+            .clickable(onClick = onClick)
+    } else {
+        Modifier
+    }
+
+    val showBorder = appearance.showCardBorders || borderColor != MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        color = containerColor,
+        shape = shape,
+        border = if (showBorder) BorderStroke(0.8.dp, borderColor) else null,
+        tonalElevation = if (appearance.showCardBorders) 0.dp else 1.5.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier.then(clickMod)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+fun RelayIconBadge(
+    icon: ImageVector,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    containerColor: Color = tint.copy(alpha = 0.14f),
+    size: Dp = 38.dp,
+    iconSize: Dp = 20.dp,
+    circle: Boolean = false
+) {
+    val appearance = LocalAppAppearance.current
+    val shape = when {
+        circle -> CircleShape
+        appearance.isMiui -> RoundedCornerShape(11.dp)
+        else -> RoundedCornerShape(13.dp)
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+fun RelayGroupedRow(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconContainer: Color = iconTint.copy(alpha = 0.14f),
+    showChevron: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp)
+    ) {
+        RelayIconBadge(
+            icon = icon,
+            tint = iconTint,
+            containerColor = iconContainer
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (subtitleColor != MaterialTheme.colorScheme.onSurfaceVariant) FontWeight.SemiBold else FontWeight.Normal
+                    ),
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        } else if (showChevron) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun RelayCardDivider(modifier: Modifier = Modifier) {
+    HorizontalDivider(
+        thickness = 0.65.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        modifier = modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Composable
+fun <T> RelaySegmentedBar(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    accentOf: (@Composable (T) -> Color)? = null
+) {
+    val appearance = LocalAppAppearance.current
+    val outerShape = RoundedCornerShape(if (appearance.isMiui) 13.dp else 16.dp)
+    val itemShape = RoundedCornerShape(if (appearance.isMiui) 10.dp else 13.dp)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = outerShape,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                val activeColor = accentOf?.invoke(option) ?: MaterialTheme.colorScheme.primary
+                val bg by animateColorAsState(
+                    targetValue = if (isSelected) activeColor else Color.Transparent,
+                    label = "segBg"
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        if (activeColor.luminance() > 0.45f) Color(0xFF141418) else Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    label = "segFg"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(itemShape)
+                        .background(bg)
+                        .clickable { onSelect(option) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelOf(option),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Ambient refractive mesh backdrop rendered behind the app when Liquid Glass is active.
  */
 @Composable
 fun LiquidGlassBackdrop(
@@ -148,110 +375,59 @@ fun LiquidGlassBackdrop(
     val tertiary = MaterialTheme.colorScheme.tertiary
     val secondary = MaterialTheme.colorScheme.secondary
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.4f
-    val alphaBase = if (isDark) 0.16f else 0.10f
+    val alphaBase = if (isDark) 0.14f else 0.08f
 
     Canvas(modifier = modifier.fillMaxSize()) {
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(primary.copy(alpha = alphaBase * 1.25f), Color.Transparent),
+                colors = listOf(primary.copy(alpha = alphaBase * 1.2f), Color.Transparent),
                 center = Offset(size.width * 0.15f, size.height * 0.12f),
-                radius = size.width * 0.75f
+                radius = size.width * 0.72f
             ),
-            radius = size.width * 0.75f,
+            radius = size.width * 0.72f,
             center = Offset(size.width * 0.15f, size.height * 0.12f)
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(tertiary.copy(alpha = alphaBase), Color.Transparent),
                 center = Offset(size.width * 0.88f, size.height * 0.38f),
-                radius = size.width * 0.65f
+                radius = size.width * 0.62f
             ),
-            radius = size.width * 0.65f,
+            radius = size.width * 0.62f,
             center = Offset(size.width * 0.88f, size.height * 0.38f)
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondary.copy(alpha = alphaBase * 1.15f), Color.Transparent),
+                colors = listOf(secondary.copy(alpha = alphaBase * 1.1f), Color.Transparent),
                 center = Offset(size.width * 0.5f, size.height * 0.92f),
-                radius = size.width * 0.78f
+                radius = size.width * 0.74f
             ),
-            radius = size.width * 0.78f,
+            radius = size.width * 0.74f,
             center = Offset(size.width * 0.5f, size.height * 0.92f)
         )
     }
 }
 
 /**
- * Refractive Liquid Glass surface modifier (matching the uploaded Liquid Glass reference):
- * Smoked/frosted translucent fill + 3D specular diagonal rim catchlight + inner glossy sheen.
+ * Refractive Liquid Glass surface modifier powered by our AGSL RuntimeShader engine on API 33+
+ * (with SDF bevel refraction, chromatic rim dispersion, and Fresnel specular highlights).
  */
 fun Modifier.liquidGlassSurface(
     shape: Shape,
     elevation: Dp = 14.dp,
-    tintAlpha: Float = 0.42f
-): Modifier = composed {
-    val scheme = MaterialTheme.colorScheme
-    val isDark = scheme.surface.luminance() < 0.4f
-
-    val bodyTop = if (isDark) {
-        Color(0xFF1A2229).copy(alpha = (tintAlpha + 0.14f).coerceAtMost(0.78f))
-    } else {
-        Color.White.copy(alpha = (tintAlpha + 0.32f).coerceAtMost(0.84f))
-    }
-    val bodyBottom = if (isDark) {
-        Color(0xFF0A0F14).copy(alpha = (tintAlpha + 0.24f).coerceAtMost(0.86f))
-    } else {
-        scheme.surfaceContainerLow.copy(alpha = (tintAlpha + 0.26f).coerceAtMost(0.82f))
-    }
-
-    val specularTopLeft = if (isDark) Color.White.copy(alpha = 0.44f) else Color.White.copy(alpha = 0.96f)
-    val specularMid = if (isDark) scheme.primary.copy(alpha = 0.22f) else scheme.primary.copy(alpha = 0.16f)
-    val specularBottomRight = if (isDark) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.65f)
-
-    this
-        .shadow(
-            elevation = elevation,
-            shape = shape,
-            ambientColor = scheme.primary.copy(alpha = if (isDark) 0.30f else 0.16f),
-            spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.18f)
-        )
-        .clip(shape)
-        .background(Brush.verticalGradient(listOf(bodyTop, bodyBottom)))
-        .drawBehind {
-            // Subtle glossy top-edge liquid reflection band
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (isDark) 0.14f else 0.45f),
-                        Color.Transparent
-                    ),
-                    startY = 0f,
-                    endY = size.height * 0.48f
-                )
-            )
-            // Soft caustic accent bleed
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        scheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
-                        Color.Transparent,
-                        scheme.tertiary.copy(alpha = if (isDark) 0.11f else 0.06f)
-                    )
-                )
-            )
-        }
-        .border(
-            width = 1.15.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(specularTopLeft, specularMid, specularBottomRight)
-            ),
-            shape = shape
-        )
-}
+    tintAlpha: Float = 0.48f
+): Modifier = liquidGlassShaderSurface(
+    shape = shape,
+    cornerRadiusDp = 28.dp,
+    elevation = elevation,
+    tintAlpha = tintAlpha,
+    focalX = 0.5f,
+    focalY = 0.30f,
+    refractionIntensity = 1.0f
+)
 
 /**
- * Authentic MIUI / HyperOS chunky toggle switch (matching reference screenshot `image_8c631c3c.png`)
- * when MIUI UI is active; standard Material 3 Switch otherwise.
+ * Authentic MIUI / HyperOS chunky toggle switch vs Material 3 Switch.
  */
 @Composable
 fun RelaySwitch(
@@ -281,7 +457,7 @@ fun RelaySwitch(
         animationSpec = tween(220),
         label = "miuiSwitchTrack"
     )
-    val thumbOffset by animateDpAsState(
+    val thumbOffsetState = animateDpAsState(
         targetValue = if (checked) 24.dp else 3.dp,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "miuiSwitchThumb"
@@ -302,7 +478,7 @@ fun RelaySwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
                 .size(24.dp)
                 .shadow(2.dp, CircleShape)
                 .clip(CircleShape)
@@ -312,8 +488,7 @@ fun RelaySwitch(
 }
 
 /**
- * Authentic MIUI / HyperOS circular selection check (vibrant blue circle with white check / flat dark circle)
- * vs Material 3 Expressive bouncy check circle.
+ * Authentic MIUI / HyperOS circular selection check vs Material 3 Expressive bouncy check circle.
  */
 @Composable
 fun RelayCheckCircle(
@@ -324,7 +499,7 @@ fun RelayCheckCircle(
 ) {
     val appearance = LocalAppAppearance.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.4f
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (checked) 1.06f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "checkCircleScale"
@@ -344,7 +519,11 @@ fun RelayCheckCircle(
         ) {
             Box(
                 modifier = Modifier
-                    .scale(scale)
+                    .graphicsLayer {
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(circleBg),
@@ -363,7 +542,11 @@ fun RelayCheckCircle(
     } else {
         Box(
             modifier = modifier
-                .scale(scale)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(
@@ -378,16 +561,12 @@ fun RelayCheckCircle(
                 contentDescription = contentDescription,
                 tint = if (checked) MaterialTheme.colorScheme.onSecondary
                 else MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(24.dp)
             )
         }
     }
 }
 
-/**
- * Adaptive primary button: switches smoothly between MIUI HyperOS solid button,
- * Liquid Glass button, and Material 3 Expressive pill button with spring press physics.
- */
 @Composable
 fun RelayPrimaryButton(
     onClick: () -> Unit,
@@ -399,12 +578,12 @@ fun RelayPrimaryButton(
     val appearance = LocalAppAppearance.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
         label = "btnPressScale"
     )
-    val shape = if (appearance.isMiui) RoundedCornerShape(16.dp) else CircleShape
+    val shape = if (appearance.isMiui) RoundedCornerShape(14.dp) else CircleShape
 
     Button(
         onClick = onClick,
@@ -415,8 +594,12 @@ fun RelayPrimaryButton(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
         ),
-        elevation = if (appearance.isMiui) ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp) else ButtonDefaults.buttonElevation(),
-        modifier = modifier.scale(scale),
+        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+        modifier = modifier.graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        },
         content = content
     )
 }
@@ -432,51 +615,29 @@ fun RelayTonalButton(
     val appearance = LocalAppAppearance.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
         label = "tonalBtnScale"
     )
-    val shape = if (appearance.isMiui) RoundedCornerShape(16.dp) else CircleShape
+    val shape = if (appearance.isMiui) RoundedCornerShape(14.dp) else CircleShape
 
-    if (appearance.liquidGlassEnabled && !appearance.isMiui && colors == null) {
-        Box(
-            modifier = modifier
-                .scale(scale)
-                .liquidGlassSurface(shape = shape, elevation = 6.dp, tintAlpha = 0.36f)
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current,
-                    onClick = onClick
-                )
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                content = content
-            )
-        }
-    } else {
-        FilledTonalButton(
-            onClick = onClick,
-            enabled = enabled,
-            shape = shape,
-            interactionSource = interactionSource,
-            colors = colors ?: if (appearance.isMiui) {
-                ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                )
-            } else {
-                ButtonDefaults.filledTonalButtonColors()
-            },
-            modifier = modifier.scale(scale),
-            content = content
-        )
-    }
+    FilledTonalButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        interactionSource = interactionSource,
+        colors = colors ?: ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        modifier = modifier.graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        },
+        content = content
+    )
 }
 
 @Composable
@@ -488,14 +649,14 @@ fun RelayOutlinedButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val appearance = LocalAppAppearance.current
-    val shape = if (appearance.isMiui) RoundedCornerShape(16.dp) else CircleShape
+    val shape = if (appearance.isMiui) RoundedCornerShape(14.dp) else CircleShape
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         shape = shape,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
         border = BorderStroke(
-            width = if (appearance.isMiui) 0.9.dp else 1.dp,
+            width = 1.dp,
             color = if (enabled) contentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = modifier,
@@ -503,10 +664,6 @@ fun RelayOutlinedButton(
     )
 }
 
-/**
- * Adaptive Text Field: Authentic MIUI pill/soft-rounded filled borderless input (like screenshot search bar)
- * vs Material 3 Expressive OutlinedTextField.
- */
 @Composable
 fun RelayTextField(
     value: String,
@@ -520,105 +677,83 @@ fun RelayTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default
 ) {
     val appearance = LocalAppAppearance.current
-    if (appearance.isMiui) {
-        val shape = if (singleLine) RoundedCornerShape(22.dp) else RoundedCornerShape(18.dp)
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            label = { Text(label) },
-            placeholder = if (placeholder.isNotBlank()) {
-                { Text(placeholder) }
-            } else null,
-            leadingIcon = leadingIcon,
-            singleLine = singleLine,
-            maxLines = maxLines,
-            keyboardOptions = keyboardOptions,
-            shape = shape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = modifier
-        )
-    } else {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            label = { Text(label) },
-            placeholder = if (placeholder.isNotBlank()) {
-                { Text(placeholder) }
-            } else null,
-            leadingIcon = leadingIcon,
-            singleLine = singleLine,
-            maxLines = maxLines,
-            keyboardOptions = keyboardOptions,
-            shape = RoundedCornerShape(20.dp),
-            modifier = modifier
-        )
-    }
+    val shape = RoundedCornerShape(if (appearance.isMiui) 14.dp else 16.dp)
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = if (placeholder.isNotBlank()) {
+            { Text(placeholder) }
+        } else null,
+        leadingIcon = leadingIcon,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        keyboardOptions = keyboardOptions,
+        shape = shape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    )
 }
 
-/**
- * Adaptive Filter Chip: Authentic MIUI soft blue translucent pill ("Module recommended" style)
- * vs Material 3 Expressive FilterChip.
- */
 @Composable
 fun RelayChip(
     selected: Boolean,
     onClick: () -> Unit,
     label: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null
 ) {
     val appearance = LocalAppAppearance.current
-    if (appearance.isMiui) {
-        val bg by animateColorAsState(
-            targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerLow,
-            label = "miuiChipBg"
-        )
-        val fg by animateColorAsState(
-            targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            label = "miuiChipFg"
-        )
-        Surface(
-            color = bg,
-            shape = CircleShape,
-            border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-            modifier = modifier
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
+    val shape = if (appearance.isMiui) RoundedCornerShape(12.dp) else CircleShape
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        label = "chipBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "chipFg"
+    )
+
+    Surface(
+        color = bg,
+        shape = shape,
+        border = if (!selected) BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        modifier = modifier
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 color = fg,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                maxLines = 1
             )
         }
-    } else {
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = { Text(label) },
-            shape = CircleShape,
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-            ),
-            modifier = modifier
-        )
     }
 }
 
-/**
- * Adaptive FAB: Crisp circular HyperOS Blue FAB (matching bottom-right of `image_8c631c3c.png`) in MIUI mode,
- * refractive Liquid Glass floating capsule when Liquid Glass is active, or Expressive ExtendedFAB.
- */
 @Composable
 fun RelayFab(
     text: String,
@@ -629,7 +764,7 @@ fun RelayFab(
     val appearance = LocalAppAppearance.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 550f),
         label = "fabScale"
@@ -637,15 +772,18 @@ fun RelayFab(
 
     when {
         appearance.isMiui -> {
-            // Iconic circular HyperOS / MIUI floating action button
             Box(
                 modifier = modifier
-                    .scale(scale)
-                    .size(58.dp)
+                    .graphicsLayer {
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .size(56.dp)
                     .shadow(10.dp, CircleShape, spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+                    .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -659,10 +797,14 @@ fun RelayFab(
         appearance.liquidGlassEnabled -> {
             Row(
                 modifier = modifier
-                    .scale(scale)
-                    .liquidGlassSurface(shape = CircleShape, elevation = 16.dp, tintAlpha = 0.48f)
-                    .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .graphicsLayer {
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .liquidGlassSurface(shape = CircleShape, elevation = 16.dp, tintAlpha = 0.52f)
+                    .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
+                    .padding(horizontal = 20.dp, vertical = 15.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -674,27 +816,32 @@ fun RelayFab(
                 Text(
                     text = text,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
         else -> {
             ExtendedFloatingActionButton(
                 onClick = onClick,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 icon = { Icon(icon, contentDescription = null) },
-                text = { Text(text) },
-                modifier = modifier.scale(scale)
+                text = { Text(text, maxLines = 1, softWrap = false) },
+                modifier = modifier.graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
             )
         }
     }
 }
 
 /**
- * Modern Material 3 Expressive / MIUI adaptive confirmation dialog
- * (used for discarding unsaved Assign Task drafts and destructive prompts).
+ * Solid Material 3 Expressive / MIUI confirmation dialog.
  */
 @Composable
 fun RelayConfirmDialog(
@@ -708,94 +855,279 @@ fun RelayConfirmDialog(
     onDismiss: () -> Unit
 ) {
     val appearance = LocalAppAppearance.current
-    val shape = RoundedCornerShape(if (appearance.isMiui) 24.dp else 32.dp)
+    val shape = RoundedCornerShape(if (appearance.isMiui) 22.dp else 28.dp)
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val boxModifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .let { base ->
-                if (appearance.liquidGlassEnabled && !appearance.isMiui) {
-                    base.liquidGlassSurface(shape = shape, elevation = 20.dp, tintAlpha = 0.72f)
-                } else {
-                    base
-                        .shadow(16.dp, shape)
-                        .clip(shape)
-                        .background(
-                            if (appearance.isMiui) MaterialTheme.colorScheme.surfaceContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                }
-            }
-
-        Column(
-            modifier = boxModifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = shape,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 20.dp,
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(if (appearance.isMiui) 16.dp else 20.dp))
-                    .background(
-                        if (isDestructive) MaterialTheme.colorScheme.errorContainer
-                        else MaterialTheme.colorScheme.primaryContainer
-                    ),
-                contentAlignment = Alignment.Center
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isDestructive) MaterialTheme.colorScheme.onErrorContainer
-                    else MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(28.dp)
+                RelayIconBadge(
+                    icon = icon,
+                    tint = if (isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    containerColor = if (isDestructive) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    size = 54.dp,
+                    iconSize = 26.dp
                 )
-            }
 
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
 
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-            Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(4.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                RelayTonalButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(dismissLabel)
-                }
-                RelayPrimaryButton(
-                    onClick = onConfirm,
-                    colors = if (isDestructive) {
-                        ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        )
-                    } else null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Text(confirmLabel)
+                    RelayTonalButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(dismissLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    RelayPrimaryButton(
+                        onClick = onConfirm,
+                        colors = if (isDestructive) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        } else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(confirmLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
     }
 }
+
+/**
+ * Smooth GPU-friendly Shimmer Skeleton placeholders so screens feel instant and glitch-free
+ * while Firestore real-time streams hydrate on launch.
+ */
+@Composable
+private fun rememberRelayShimmerBrush(): Brush {
+    val transition = rememberInfiniteTransition(label = "relayShimmer")
+    val translate by transition.animateFloat(
+        initialValue = -320f,
+        targetValue = 980f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmerOffset"
+    )
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlight = MaterialTheme.colorScheme.surfaceContainerHighest
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(translate, 0f),
+        end = Offset(translate + 280f, 140f)
+    )
+}
+
+@Composable
+fun RelaySkeletonTaskFeed(
+    showCompactHeader: Boolean = true,
+    count: Int = 4,
+    modifier: Modifier = Modifier
+) {
+    val shimmer = rememberRelayShimmerBrush()
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (showCompactHeader) {
+            RelaySolidCard(cornerRadius = LocalAppAppearance.current.heroCornerRadius) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.52f)
+                            .height(18.dp)
+                            .clip(CircleShape)
+                            .background(shimmer)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(shimmer)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        repeat(count) {
+            RelaySolidCard {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(78.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.78f)
+                                    .height(16.dp)
+                                    .clip(CircleShape)
+                                    .background(shimmer)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.48f)
+                                    .height(12.dp)
+                                    .clip(CircleShape)
+                                    .background(shimmer)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(24.dp)
+                            .clip(CircleShape)
+                            .background(shimmer)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RelaySkeletonListFeed(
+    count: Int = 4,
+    modifier: Modifier = Modifier
+) {
+    val shimmer = rememberRelayShimmerBrush()
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        repeat(count) {
+            RelaySolidCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(shimmer)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.62f)
+                                .height(15.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.88f)
+                                .height(12.dp)
+                                .clip(CircleShape)
+                                .background(shimmer)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
