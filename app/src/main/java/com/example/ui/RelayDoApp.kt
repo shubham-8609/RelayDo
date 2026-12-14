@@ -153,6 +153,8 @@ fun RelayDoAppShell(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val selectedTaskTimeline by viewModel.selectedTaskTimeline.collectAsStateWithLifecycle()
     val groupsState by viewModel.groupsState.collectAsStateWithLifecycle()
     val inboxState by viewModel.inboxTasksState.collectAsStateWithLifecycle()
     val sentState by viewModel.sentTasksState.collectAsStateWithLifecycle()
@@ -240,6 +242,16 @@ fun RelayDoAppShell(
         }
     }
 
+    val openTaskDetail: (SharedTask) -> Unit = { task ->
+        taskForDetail = task
+        viewModel.openTaskDetails(task)
+    }
+
+    val dismissTaskDetail: () -> Unit = {
+        taskForDetail = null
+        viewModel.closeTaskDetails()
+    }
+
     // Guarded Assign Task launcher: enforces at least 1 other teammate in an active team
     val openAssignTaskGuarded: (String?) -> Unit = { requestedGroupId ->
         val requested = requestedGroupId?.let { id ->
@@ -316,7 +328,7 @@ fun RelayDoAppShell(
                     HistoryScreen(
                         allTasks = allTasksList,
                         currentUserId = viewModel.currentUserId,
-                        onTaskClick = { taskForDetail = it },
+                        onTaskClick = openTaskDetail,
                         onBack = { activeRoute = RelayRoute.MAIN }
                     )
                 }
@@ -491,7 +503,7 @@ fun RelayDoAppShell(
                                                         groupsLoaded = groupsLoaded,
                                                         currentUserId = viewModel.currentUserId,
                                                         nowMillis = nowMillis,
-                                                        onTaskClick = { taskForDetail = it },
+                                                        onTaskClick = openTaskDetail,
                                                         onCompleteTask = { viewModel.completeTask(it) },
                                                         onRespondTask = { taskForResponse = it },
                                                         onDeleteTask = { viewModel.deleteTask(it) },
@@ -508,7 +520,7 @@ fun RelayDoAppShell(
                                                         groupsLoaded = groupsLoaded,
                                                         currentUserId = viewModel.currentUserId,
                                                         nowMillis = nowMillis,
-                                                        onTaskClick = { taskForDetail = it },
+                                                        onTaskClick = openTaskDetail,
                                                         onApproveReschedule = { viewModel.respondToReschedule(it, approve = true) },
                                                         onDeclineReschedule = { viewModel.respondToReschedule(it, approve = false) },
                                                         onNudgeNow = { viewModel.sendManualNudge(it) },
@@ -546,11 +558,15 @@ fun RelayDoAppShell(
                                                         onClearAll = { viewModel.clearAllActivity(it) },
                                                         onEventClick = { event ->
                                                             viewModel.markActivityRead(event)
-                                                            val matched = allTasksMap[event.taskId]
-                                                            if (matched != null) {
-                                                                taskForDetail = matched
+                                                            if (event.typeEnum().isGroupScoped()) {
+                                                                currentTab = RelayTab.GROUPS
                                                             } else {
-                                                                unavailableEventDialog = event
+                                                                val matched = allTasksMap[event.taskId]
+                                                                if (matched != null) {
+                                                                    openTaskDetail(matched)
+                                                                } else {
+                                                                    unavailableEventDialog = event
+                                                                }
                                                             }
                                                         }
                                                     )
@@ -602,6 +618,7 @@ fun RelayDoAppShell(
             teamsCount = groups.size,
             completedCount = completedTotalCount,
             totalLoggedCount = allTasksList.size,
+            userProfile = currentUserProfile,
             hasNotificationPermission = hasNotificationPermission,
             appearance = appearance,
             onDismiss = { showProfileDialog = false },
@@ -714,13 +731,14 @@ fun RelayDoAppShell(
             currentUserId = viewModel.currentUserId,
             nowMillis = nowMillis,
             isLeftTeam = isLeftTeam,
-            onDismiss = { taskForDetail = null },
+            timelineState = selectedTaskTimeline,
+            onDismiss = dismissTaskDetail,
             onComplete = { viewModel.completeTask(liveTask) },
             onRespond = { taskForResponse = liveTask },
             onNudgeNow = { viewModel.sendManualNudge(liveTask) },
             onDelete = {
                 viewModel.deleteTask(liveTask) {
-                    taskForDetail = null
+                    dismissTaskDetail()
                 }
             }
         )

@@ -293,6 +293,7 @@ fun GroupsScreen(
                                     group.memberUids.forEach { memberUid ->
                                         val memberName = group.memberDisplayName(memberUid)
                                         val isYou = memberUid == currentUserId
+                                        val joinedDateStr = RelayFormatters.formatShortDate(group.memberJoinedTimestamp(memberUid))
                                         Surface(
                                             color = if (isYou) MaterialTheme.colorScheme.surfaceContainerHigh
                                             else MaterialTheme.colorScheme.surfaceContainer,
@@ -317,9 +318,48 @@ fun GroupsScreen(
                                                     )
                                                 }
                                                 Text(
-                                                    text = if (isYou) "$memberName (You)" else memberName,
+                                                    text = buildString {
+                                                        append(if (isYou) "$memberName (You)" else memberName)
+                                                        if (joinedDateStr.isNotBlank()) {
+                                                            append(" • ")
+                                                            append(joinedDateStr)
+                                                        }
+                                                    },
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (group.totalTasksAssigned > 0L || !group.lastActivitySummary.isNullOrBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            if (group.totalTasksAssigned > 0L) {
+                                                Text(
+                                                    text = "${group.totalTasksAssigned} assigned • ${group.totalTasksCompleted} done" +
+                                                        if (group.totalTasksRefused > 0L) " • ${group.totalTasksRefused} refused" else "",
+                                                    style = RelayTypeTokens.TabularCaption.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (!group.lastActivitySummary.isNullOrBlank()) {
+                                                val rel = RelayFormatters.formatRelativePast(group.lastActivityAt)
+                                                Text(
+                                                    text = if (rel.isNotBlank()) "${group.lastActivitySummary} • $rel"
+                                                    else group.lastActivitySummary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -669,7 +709,8 @@ fun ActivityScreen(
                     items(events, key = { it.id }, contentType = { "activity_card" }) { event ->
                         val type = event.typeEnum()
                         val icon = when (type) {
-                            ActivityEventType.TASK_ASSIGNED -> Icons.Outlined.AssignmentTurnedIn
+                            ActivityEventType.TASK_ASSIGNED,
+                            ActivityEventType.TASK_REASSIGNED -> Icons.Outlined.AssignmentTurnedIn
                             ActivityEventType.TASK_COMPLETED -> Icons.Outlined.CheckCircle
                             ActivityEventType.TASK_REFUSED -> Icons.Outlined.DoNotDisturbOn
                             ActivityEventType.RESCHEDULE_PROPOSED,
@@ -677,13 +718,17 @@ fun ActivityScreen(
                             ActivityEventType.RESCHEDULE_DECLINED -> Icons.Outlined.EventRepeat
                             ActivityEventType.MANUAL_NUDGE -> Icons.Outlined.NotificationsActive
                             ActivityEventType.TASK_DELETED -> Icons.Outlined.DeleteOutline
+                            ActivityEventType.GROUP_JOINED -> Icons.Outlined.GroupAdd
+                            ActivityEventType.MEMBER_LEFT -> Icons.AutoMirrored.Rounded.ExitToApp
                         }
                         val iconTint = when (type) {
-                            ActivityEventType.TASK_COMPLETED -> MaterialTheme.colorScheme.secondary
+                            ActivityEventType.TASK_COMPLETED,
+                            ActivityEventType.GROUP_JOINED -> MaterialTheme.colorScheme.secondary
                             ActivityEventType.TASK_REFUSED,
                             ActivityEventType.MANUAL_NUDGE,
                             ActivityEventType.TASK_DELETED -> MaterialTheme.colorScheme.error
-                            ActivityEventType.RESCHEDULE_PROPOSED -> MaterialTheme.colorScheme.tertiary
+                            ActivityEventType.RESCHEDULE_PROPOSED,
+                            ActivityEventType.MEMBER_LEFT -> MaterialTheme.colorScheme.tertiary
                             else -> MaterialTheme.colorScheme.primary
                         }
 
@@ -758,7 +803,9 @@ fun ActivityScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            ImportanceBadge(event.importanceEnum())
+                                            if (!type.isGroupScoped()) {
+                                                ImportanceBadge(event.importanceEnum())
+                                            }
                                             Text(
                                                 text = event.groupName,
                                                 style = MaterialTheme.typography.labelSmall,

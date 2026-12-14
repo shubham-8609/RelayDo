@@ -13,7 +13,9 @@ import com.example.data.model.TaskCategory
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskImportance
 import com.example.data.model.TaskStatus
+import com.example.data.model.TaskTimelineEvent
 import com.example.data.model.UiState
+import com.example.data.model.UserProfile
 import com.example.domain.policy.TaskAccessPolicy
 import com.example.domain.repository.TaskBoardRepository
 import com.example.notifications.BackgroundSyncScheduler
@@ -22,6 +24,7 @@ import com.example.notifications.RelayDoLiveSyncService
 import com.example.notifications.RelayDoNotificationManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -33,6 +36,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -73,6 +78,41 @@ class RelayDoViewModel(
     private val _inviteLookupError = MutableStateFlow<String?>(null)
     val inviteLookupError: StateFlow<String?> = _inviteLookupError.asStateFlow()
 
+    private val _selectedTaskId = MutableStateFlow<String?>(null)
+
+    val currentUserProfile: StateFlow<UserProfile?> =
+        repository.observeCurrentUserProfile()
+            .catch { emit(null) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = null
+            )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedTaskTimeline: StateFlow<UiState<List<TaskTimelineEvent>>> =
+        _selectedTaskId
+            .flatMapLatest { taskId ->
+                if (taskId.isNullOrBlank()) {
+                    flowOf<UiState<List<TaskTimelineEvent>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeTaskTimeline(taskId)
+                        .map<List<TaskTimelineEvent>, UiState<List<TaskTimelineEvent>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            emit(UiState.Error((firestoreError ?: error).localizedMessage ?: "Failed to load timeline"))
+                        }
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = UiState.Loading
+            )
+
     val groupsState: StateFlow<UiState<List<TaskGroup>>> =
         repository.observeGroups().toUiStateFlow("Failed to load groups", eager = true)
 
@@ -106,15 +146,18 @@ class RelayDoViewModel(
         val allList = allMap.values.toList()
 
         val activeInbox = inbox.count { task ->
-            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+            !task.deleted &&
+                !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
                 (task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED)
         }
         val overdueInbox = inbox.count { task ->
-            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+            !task.deleted &&
+                !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
                 task.isOverdue(now)
         }
         val activeSent = sent.count { task ->
-            !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
+            !task.deleted &&
+                !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
                 (task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED)
         }
         val completedTotal = allList.count { it.statusEnum() == TaskStatus.COMPLETED }
@@ -178,7 +221,7 @@ class RelayDoViewModel(
                         ?.toSet()
                         .orEmpty()
                     val activeTeamTasks = tasksState.data.filterNot { task ->
-                        TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded)
+                        task.deleted || TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded)
                     }
                     OverdueReminderScheduler.syncAssignedTasks(appContext, activeTeamTasks)
                     OverdueReminderScheduler.checkAndFireDueNow(appContext)
@@ -237,6 +280,23 @@ class RelayDoViewModel(
                 started = if (eager) SharingStarted.Eagerly else SharingStarted.WhileSubscribed(5_000L),
                 initialValue = UiState.Loading
             )
+
+    fun openTaskDetails(task: SharedTask) {
+        _selectedTaskId.value = task.id
+        if (!task.deleted &&
+            task.assigneeId == currentUserId &&
+            task.firstOpenedAt == null &&
+            (task.statusEnum() == TaskStatus.PENDING || task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED)
+        ) {
+            viewModelScope.launch {
+                repository.markTaskOpened(task)
+            }
+        }
+    }
+
+    fun closeTaskDetails() {
+        _selectedTaskId.value = null
+    }
 
     fun emitMessage(message: String) {
         _snackbarMessages.tryEmit(message)
@@ -307,7 +367,7 @@ class RelayDoViewModel(
     fun leaveGroup(group: TaskGroup) {
         viewModelScope.launch {
             _busyAction.value = true
-            val result = repository.leaveGroup(group.id)
+            val result = repository.leaveGroup(group)
             _busyAction.value = false
             result.onSuccess {
                 cancelRemindersForGroup(group.id)

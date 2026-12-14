@@ -64,6 +64,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.model.RelayFormatters
+import com.example.data.model.UserProfile
 import com.example.ui.theme.AppAppearanceState
 import com.example.ui.theme.RelayTypeTokens
 import com.example.ui.theme.UiDesignSystem
@@ -82,6 +83,7 @@ fun AnimatedProfileDialog(
     teamsCount: Int,
     completedCount: Int,
     totalLoggedCount: Int,
+    userProfile: UserProfile? = null,
     hasNotificationPermission: Boolean,
     appearance: AppAppearanceState,
     onDismiss: () -> Unit,
@@ -279,22 +281,44 @@ fun AnimatedProfileDialog(
                         }
                     }
 
-                    // Compact 3-Metric Solid Stats Strip
+                    // Live 2-Row Solid Personal Analytics Grid
+                    val totalDone = maxOf(completedCount.toLong(), userProfile?.totalTasksCompleted ?: 0L)
+                    val onTimeLabel = userProfile?.onTimeRatePercent()?.let { "$it%" }
+                        ?: if (totalLoggedCount == 0) "—" else "$completionRate%"
+                    val streakDays = userProfile?.currentStreak ?: 0L
+                    val bestStreakDays = userProfile?.bestStreak ?: 0L
+                    val avgReplyLabel = userProfile?.averageResponseMinutes()
+                        ?.let { RelayFormatters.formatDurationMinutes(it) }
+                        ?: "—"
+
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            ProfileStatCell(label = "TEAMS", value = teamsCount.toString())
-                            ProfileStatCell(label = "DONE", value = completedCount.toString())
-                            ProfileStatCell(label = "RATE", value = "$completionRate%")
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                ProfileStatCell(label = "TEAMS", value = teamsCount.toString())
+                                ProfileStatCell(label = "DONE", value = totalDone.toString())
+                                ProfileStatCell(label = "ON-TIME", value = onTimeLabel)
+                            }
+                            RelayCardDivider(modifier = Modifier.padding(horizontal = 12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                ProfileStatCell(label = "STREAK", value = "${streakDays}d")
+                                ProfileStatCell(label = "BEST", value = "${bestStreakDays}d")
+                                ProfileStatCell(label = "AVG REPLY", value = avgReplyLabel)
+                            }
                         }
                     }
 

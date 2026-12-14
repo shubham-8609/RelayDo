@@ -15,7 +15,7 @@
 | **Real-Time & Lockscreen Alerts** | **Always-On Live Sync** (`RelayDoLiveSyncService`, `foregroundServiceType="dataSync"`) keeps Firestore listeners active so assigned tasks, completions, refusals, nudges, and assigner deletions ring even when the phone is locked. Each notification displays an **importance-specific status bar icon** (`ic_notif_urgent`, `ic_notif_high`, `ic_notif_medium`, `ic_notif_low`). |
 | **Persistent Overdue & WorkManager Check-Ins** | Custom repeating overdue alarms (`OverdueReminderScheduler` + `AlarmManager`) fire on the assigner's schedule until completed. An opt-in **Incomplete Task Check-In** (`PendingTaskReminderWorker` via `WorkManager`, configurable for 4h / 6h / 8h / 10h / 12h intervals in Settings) reminds users if tasks remain unfinished. |
 | **Compact Home, Single-Time Cards & Live Toolbar Status** | Sleek compact Inbox summary card, clean task cards displaying a single relative due countdown (`"Overdue by 1m"`, `"Due in 2h 15m"`, `"Completed"`) while full exact timestamps live in the Task Detail sheet, right-aligned **Filter** button opening a combined Status + Category `ModalBottomSheet`, and a live top-toolbar status subtitle (e.g., `"2 active • 1 overdue"` or `"3 active • 2 assigned"`). |
-| **Full History, Activity Log & Unavailable-Task Dialog** | Dedicated **History** screen tracking every task (assigned by whom, to whom, when assigned, refused or completed timestamps) and **Live Activity** tab with swipe-to-delete alerts and mark-all-read. Tapping an activity event for a deleted or unavailable task opens an informative confirmation dialog with a one-tap **Remove Alert** action instead of failing silently. |
+| **Full History, Per-Task Timelines, Soft-Delete Archival & Analytics** | Every task action atomically appends an immutable audit entry to `/tasks/{taskId}/events/{eventId}` (`CREATED`, `OPENED`, `NUDGED`, `RESCHEDULE_PROPOSED`, `RESCHEDULE_APPROVED`, `RESCHEDULE_DECLINED`, `REASSIGNED`, `COMPLETED`, `REFUSED`, `SOFT_DELETED`) and records fine-grained lifecycle timestamps (`firstOpenedAt`, `completedAt`, `completionDeltaMinutes`, `responseTimeMinutes`, `nudgeCount`, `rescheduleCount`, `reassignmentCount`). Deleting a task performs a **soft-delete archival** (`deleted = true`, `deletedAt`, `deletedByUid`, `deletedByName`) so it leaves active Inbox/Sent feeds and cancels overdue alarms while its full event timeline remains readable in **Task History** and **Live Activity**. User profiles track streaks, on-time completion %, and average response time; Teams track per-member join dates, task counters, and live activity pulse. |
 | **Dual Design System Engine & Deep Visual Customization** | Switch the entire app in one click between **Material 3 Expressive** and **MIUI / HyperOS** engines. Customize **System / Light / Dark / AMOLED** modes, 3-stripe color presets (including Wallpaper Dynamic Color), all **9 Material Color Styles**, **Color Spec** (`Spec 2025` / `Spec 2021`), **Card Corner Shape** (`Sharp`, `Balanced`, `Rounded`), **Crisp Hairline Borders**, **Priority Accent Strip**, **Compact Task Cards**, **Use Illustrations**, **Haptic Touch Feedback**, **Interface Scale**, **Text Size**, **Touch-Slide Floating Nav Bar**, and real **Live Backdrop-Refracting AGSL Liquid Glass** with polynomial smooth-min (`smin`) droplet blending and adjustable **Glass Refraction Depth**. |
 | **Responsive Adaptive Layouts, 3-Slide Landing & On-Demand Guide** | Automatically adapts across **Compact** (`< 600dp`), **Medium** (`600..839dp`), and **Expanded** (`>= 840dp`) window width classes via `LocalAdaptiveLayout` (Material 3 `TooltipBox` compact icon buttons on phones vs full labels on tablets, `NavigationRail` on wide screens, fluid `FlowRow` & `heightIn` sizing). Includes an interactive **3-slide theme-illustrated pre-login `HorizontalPager`** and an **on-demand 4-step animated floating walkthrough guide** accessible anytime from Profile or Settings. |
 
@@ -91,15 +91,16 @@ RelayDo follows **Clean Architecture** combined with **MVVM (Model-View-ViewMode
 
 ## 3. Technologies Used & How Each Subsystem Works
 
-### 3.1 Firebase Firestore (Named Database) & Security Rules
-- **Database Instance**: Connects to the dedicated named Firestore database defined in `res/values/firebase_applet_config.xml` (`R.string.firestore_database_id`), never the default database.
-- **Collections**:
-  - `users/{uid}`: User display name, email, photo URL, timestamps.
-  - `groups/{groupId}`: Team metadata (`name`, `type` = `DUO` or `SQUAD`, `maxMembers`, `ownerId`, `memberUids`, `memberNames`, `inviteCode`, `inviteRevoked`, `accentIndex`).
+### 3.1 Firebase Firestore (Named Database, Persistent Cache & 6-Collection Schema)
+- **Database Instance & Offline Persistence**: Connects to the dedicated named Firestore database defined in `res/values/firebase_applet_config.xml` (`R.string.firestore_database_id`, never default) configured in `AppContainer` with `PersistentCacheSettings` (**100 MB** on-disk cache) so tasks, timelines, teams, and profile metrics open instantaneously offline or on slow connections.
+- **Collections & Subcollections**:
+  - `users/{uid}`: Owner-isolated profile (`displayName`, `email`, `photoUrl`, `lastActiveAt`) and personal analytics (`totalTasksSent`, `totalTasksCompleted`, `onTimeCompletedCount`, `totalTasksRefused`, `currentStreak`, `bestStreak`, `lastCompletedAt`, `totalResponseTimeMinutes`, `responseCount`).
+  - `groups/{groupId}`: Team metadata (`name`, `type` = `DUO` or `SQUAD`, `maxMembers`, `ownerId`, `memberUids`, `memberNames`, `memberJoinedAt` per-UID join timestamps, `inviteCode`, `inviteRevoked`), task counters (`totalTasksAssigned`, `totalTasksCompleted`, `totalTasksRefused`, `totalTasksDeleted`), and live pulse (`lastActivityAt`, `lastActivitySummary`).
   - `invites/{inviteCode}`: Direct-lookup invite documents (`allow list: if false` prevents scraping; `allow get` requires the exact 6-char code).
-  - `tasks/{taskId}`: Shared task documents with strict state transitions (`PENDING` → `RESCHEDULE_PROPOSED` / `COMPLETED` / `REFUSED`), terminal immutability once `COMPLETED`, and deletion allowed for assigners, completed/refused assignees, **or assignees who have left the task's team**.
-  - `activity/{eventId}`: Real-time notification feed scoped strictly to `recipientUid == request.auth.uid`. Valid event types: `TASK_ASSIGNED`, `TASK_COMPLETED`, `TASK_REFUSED`, `RESCHEDULE_PROPOSED`, `RESCHEDULE_APPROVED`, `TASK_NUDGED`, `TASK_REASSIGNED`, `TASK_DELETED`, `GROUP_JOINED`.
-- **Atomic Writes**: Multi-document actions (e.g., creating a task + dispatching its activity event, assigner deleting a task + notifying the assignee via `TASK_DELETED`, creating a group + invite code, revoking/regenerating invites) execute inside Firestore Write Batches (`db.runBatch { ... }.await()`).
+  - `tasks/{taskId}`: Shared task documents keeping the 4 clean workflow states (`PENDING`, `RESCHEDULE_PROPOSED`, `REFUSED`, `COMPLETED`) plus rich lifecycle timestamps & metrics (`originalDueAt`, `firstOpenedAt`, `refusedAt`, `lastRescheduleProposedAt`, `lastRescheduleResolvedAt`, `completedAt`, `completionDeltaMinutes`, `responseTimeMinutes`, `lastNudgeAt`, `reassignedAt`, `nudgeCount`, `rescheduleCount`, `reassignmentCount`) and soft-delete archival fields (`deleted`, `deletedAt`, `deletedByUid`, `deletedByName`). Hard client deletion is permanently disabled (`allow delete: if false`); once `deleted == true`, all further mutations are locked by `firestore.rules`.
+  - `tasks/{taskId}/events/{eventId}`: Append-only, immutable per-task chronological audit timeline (`allow update, delete: if false`) with denormalized `participantUids` for zero-`get()` scoped `allow list` queries. Records `CREATED`, `OPENED`, `NUDGED`, `RESCHEDULE_PROPOSED`, `RESCHEDULE_APPROVED`, `RESCHEDULE_DECLINED`, `REASSIGNED`, `COMPLETED`, `REFUSED`, and `SOFT_DELETED` with exact server timestamps, actor metadata, notes, and due-time shifts (`previousDueAt` → `newDueAt`).
+  - `activity/{eventId}`: Real-time notification feed scoped strictly to `recipientUid == request.auth.uid`, with server `readAt` receipts. Event types: `TASK_ASSIGNED`, `TASK_COMPLETED`, `TASK_REFUSED`, `RESCHEDULE_PROPOSED`, `RESCHEDULE_APPROVED`, `RESCHEDULE_DECLINED`, `MANUAL_NUDGE`, `TASK_DELETED`, `TASK_REASSIGNED`, `GROUP_JOINED`, `MEMBER_LEFT`.
+- **Atomic Multi-Document Write Batches**: Every task and team lifecycle transition (create, first-open, complete, refuse, propose/resolve reschedule, manual nudge, reassign, soft-delete, create/join/leave team) commits task updates, `/tasks/{taskId}/events` timeline entries, `/activity` alerts, `/groups` telemetry counters, and owner `/users/{uid}` streak/response stats together in a single atomic `db.runBatch { ... }.await()`.
 
 ### 3.2 Authentication (`AuthHelper.kt`)
 - Uses **Jetpack Credential Manager** (`androidx.credentials`) with `GetGoogleIdOption` (silent auto sign-in) and `GetSignInWithGoogleOption` (explicit button flow) to exchange a Google ID token for a Firebase Auth credential.
@@ -266,19 +267,18 @@ Because RelayDo separates **UI**, **ViewModel**, **Domain Policies**, **Reposito
 ### 5.7 How to Test Firestore Security Rules Locally
 Run the automated Firestore Emulator security test suite from the project root:
 ```bash
-firebase emulators:exec --only firestore --project demo-relaydo "node --test firestore.test.js"
+FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 ```
-All **10 tests** cover:
-1. User profile isolation & ownership
-2. Duo/Squad creation, invite lookup anti-scraping, and max-member enforcement
-3. Task creation, completion timestamps, and terminal immutability
-4. Refusal & reschedule proposal approval workflow
-5. Activity feed privacy & deletion
-6. Invite revocation & regeneration
-7. Quiet (silent) task delivery & completed task deletion
+All **9 comprehensive test suites** cover:
+1. User profile PII isolation, analytics counters, shadow-field denial, and future-timestamp rejection
+2. Atomic group creation with `memberJoinedAt`, join with `GROUP_JOINED` alert, Duo 2-member cap, member telemetry updates, and leave with `MEMBER_LEFT` alert
+3. Invite revocation blocking joins and atomic invite rotation
+4. Full atomic task + `/tasks/{taskId}/events` timeline lifecycle (`CREATED` → one-shot `OPENED` → `NUDGED` → `COMPLETED` + streak stats → terminal lock) and timeline append-only & participant isolation
+5. Reschedule propose/approve with `rescheduleCount`, refusal, and 3-participant task reassignment (`REASSIGNED` + `TASK_REASSIGNED`)
+6. Hard-delete denial (`allow delete: if false`), atomic soft-delete archival (`SOFT_DELETED` + `TASK_DELETED` + `totalTasksDeleted`), readable archived history, and terminal post-soft-delete mutation lock
+7. Assignee soft-delete permissions for completed tasks and left-team pending tasks
 8. Solo-team assignment guard & owner team deletion
-9. Left-team pending task deletion permissions
-10. Assigner task deletion atomically dispatching a `TASK_DELETED` notification to the assignee
+9. Activity feed anti-spam, recipient isolation, `readAt` receipt timestamping, and alert deletion
 
 ---
 

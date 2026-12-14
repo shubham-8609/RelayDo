@@ -70,6 +70,24 @@ enum class TaskStatus(val label: String) {
     }
 }
 
+enum class TaskTimelineEventType(val label: String) {
+    CREATED("Assigned"),
+    OPENED("Opened"),
+    NUDGED("Nudged"),
+    RESCHEDULE_PROPOSED("New Time Suggested"),
+    RESCHEDULE_APPROVED("Reschedule Approved"),
+    RESCHEDULE_DECLINED("Original Time Kept"),
+    REASSIGNED("Reassigned"),
+    COMPLETED("Completed"),
+    REFUSED("Refused"),
+    SOFT_DELETED("Deleted");
+
+    companion object {
+        fun fromRaw(raw: String?): TaskTimelineEventType =
+            entries.firstOrNull { it.name == raw } ?: CREATED
+    }
+}
+
 enum class ActivityEventType(val label: String) {
     TASK_ASSIGNED("Task Assigned"),
     TASK_COMPLETED("Task Completed"),
@@ -78,7 +96,12 @@ enum class ActivityEventType(val label: String) {
     RESCHEDULE_APPROVED("New Time Approved"),
     RESCHEDULE_DECLINED("Original Time Kept"),
     MANUAL_NUDGE("Overdue Nudge"),
-    TASK_DELETED("Task Deleted");
+    TASK_DELETED("Task Deleted"),
+    TASK_REASSIGNED("Task Reassigned"),
+    GROUP_JOINED("Teammate Joined"),
+    MEMBER_LEFT("Teammate Left");
+
+    fun isGroupScoped(): Boolean = this == GROUP_JOINED || this == MEMBER_LEFT
 
     companion object {
         fun fromRaw(raw: String?): ActivityEventType =
@@ -95,9 +118,31 @@ data class UserProfile(
     val displayName: String = "",
     val email: String = "",
     val photoUrl: String? = null,
+    val lastActiveAt: Timestamp? = null,
+    val totalTasksSent: Long = 0L,
+    val totalTasksCompleted: Long = 0L,
+    val onTimeCompletedCount: Long = 0L,
+    val totalTasksRefused: Long = 0L,
+    val currentStreak: Long = 0L,
+    val bestStreak: Long = 0L,
+    val lastCompletedAt: Timestamp? = null,
+    val totalResponseTimeMinutes: Long = 0L,
+    val responseCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun onTimeRatePercent(): Int? {
+        if (totalTasksCompleted <= 0L) return null
+        return ((onTimeCompletedCount.toDouble() / totalTasksCompleted.toDouble()) * 100.0)
+            .toInt()
+            .coerceIn(0, 100)
+    }
+
+    fun averageResponseMinutes(): Long? {
+        if (responseCount <= 0L) return null
+        return (totalResponseTimeMinutes / responseCount).coerceAtLeast(0L)
+    }
+}
 
 @Keep
 @Immutable
@@ -110,10 +155,17 @@ data class TaskGroup(
     val ownerId: String = "",
     val memberUids: List<String> = emptyList(),
     val memberNames: Map<String, String> = emptyMap(),
+    val memberJoinedAt: Map<String, Timestamp> = emptyMap(),
     val inviteCode: String = "",
     val inviteRevoked: Boolean = false,
     val lastUsedInviteCode: String? = null,
     val accentIndex: Long = 0L,
+    val totalTasksAssigned: Long = 0L,
+    val totalTasksCompleted: Long = 0L,
+    val totalTasksRefused: Long = 0L,
+    val totalTasksDeleted: Long = 0L,
+    val lastActivityAt: Timestamp? = null,
+    val lastActivitySummary: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -123,6 +175,7 @@ data class TaskGroup(
     fun inviteLink(): String = "https://relaydo.app/join/$inviteCode"
     fun memberDisplayName(uid: String): String =
         memberNames[uid]?.takeIf { it.isNotBlank() } ?: "Teammate"
+    fun memberJoinedTimestamp(uid: String): Timestamp? = memberJoinedAt[uid]
 }
 
 @Keep
@@ -157,6 +210,7 @@ data class SharedTask(
     val importance: String = TaskImportance.MEDIUM.name,
     val category: String = TaskCategory.PRODUCTIVITY.name,
     val cadence: String = TaskCadence.ONCE.name,
+    val originalDueAt: Timestamp? = null,
     val dueAt: Timestamp? = null,
     val allowRefusal: Boolean = true,
     val notifyImmediately: Boolean = true,
@@ -164,11 +218,25 @@ data class SharedTask(
     val overdueIntervalMinutes: Long = 15L,
     val overdueNudgeMessage: String = "",
     val status: String = TaskStatus.PENDING.name,
+    val firstOpenedAt: Timestamp? = null,
+    val refusedAt: Timestamp? = null,
     val refusalReason: String? = null,
     val proposedDueAt: Timestamp? = null,
     val proposedReason: String? = null,
+    val lastRescheduleProposedAt: Timestamp? = null,
+    val lastRescheduleResolvedAt: Timestamp? = null,
     val completedAt: Timestamp? = null,
+    val completionDeltaMinutes: Long? = null,
+    val responseTimeMinutes: Long? = null,
     val lastNudgeAt: Timestamp? = null,
+    val reassignedAt: Timestamp? = null,
+    val nudgeCount: Long = 0L,
+    val rescheduleCount: Long = 0L,
+    val reassignmentCount: Long = 0L,
+    val deleted: Boolean = false,
+    val deletedAt: Timestamp? = null,
+    val deletedByUid: String? = null,
+    val deletedByName: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -178,11 +246,35 @@ data class SharedTask(
     fun statusEnum(): TaskStatus = TaskStatus.fromRaw(status)
     fun intervalMinutesInt(): Int = overdueIntervalMinutes.toInt().coerceIn(1, 1440)
     fun dueMillis(): Long = dueAt?.toDate()?.time ?: 0L
+    fun effectiveOriginalDueAt(): Timestamp? = originalDueAt ?: dueAt
     fun isOverdue(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (deleted) return false
         val st = statusEnum()
         val due = dueMillis()
         return (st == TaskStatus.PENDING || st == TaskStatus.RESCHEDULE_PROPOSED) && due > 0L && nowMillis > due
     }
+}
+
+@Keep
+@Immutable
+@IgnoreExtraProperties
+data class TaskTimelineEvent(
+    @DocumentId val id: String = "",
+    val taskId: String = "",
+    val groupId: String = "",
+    val eventType: String = TaskTimelineEventType.CREATED.name,
+    val actorUid: String = "",
+    val actorName: String = "",
+    val summary: String = "",
+    val note: String? = null,
+    val previousDueAt: Timestamp? = null,
+    val newDueAt: Timestamp? = null,
+    val targetUid: String? = null,
+    val targetName: String? = null,
+    val participantUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun typeEnum(): TaskTimelineEventType = TaskTimelineEventType.fromRaw(eventType)
 }
 
 @Keep
@@ -202,6 +294,7 @@ data class ActivityEvent(
     val eventType: String = ActivityEventType.TASK_ASSIGNED.name,
     val message: String = "",
     val read: Boolean = false,
+    val readAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun typeEnum(): ActivityEventType = ActivityEventType.fromRaw(eventType)
@@ -219,34 +312,65 @@ object RelayFormatters {
     private val dateTimeFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
     private val timeOnlyFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dateOnlyFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    private val shortDateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
 
     fun formatDateTime(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: return "No due date"
+        val date = timestamp?.toDate() ?: return "No date"
         return dateTimeFmt.format(date)
+    }
+
+    fun formatShortDate(timestamp: Timestamp?): String {
+        val date = timestamp?.toDate() ?: return ""
+        return shortDateFmt.format(date)
     }
 
     fun formatDateTimeMillis(millis: Long): String = dateTimeFmt.format(Date(millis))
     fun formatDateOnlyMillis(millis: Long): String = dateOnlyFmt.format(Date(millis))
     fun formatTimeOnlyMillis(millis: Long): String = timeOnlyFmt.format(Date(millis))
 
+    fun formatDurationMinutes(minutes: Long): String {
+        val safe = minutes.coerceAtLeast(0L)
+        return when {
+            safe < 1L -> "<1m"
+            safe < 60L -> "${safe}m"
+            safe < 1440L -> {
+                val h = safe / 60L
+                val m = safe % 60L
+                if (m == 0L) "${h}h" else "${h}h ${m}m"
+            }
+            else -> {
+                val d = safe / 1440L
+                val h = (safe % 1440L) / 60L
+                if (h == 0L) "${d}d" else "${d}d ${h}h"
+            }
+        }
+    }
+
+    fun formatDeltaMinutes(deltaMinutes: Long): String {
+        return when {
+            deltaMinutes > 0L -> "${formatDurationMinutes(deltaMinutes)} early"
+            deltaMinutes == 0L -> "On time"
+            else -> "${formatDurationMinutes(abs(deltaMinutes))} late"
+        }
+    }
+
+    fun formatRelativePast(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
+        val time = timestamp?.toDate()?.time ?: return ""
+        val diffMin = ((nowMillis - time) / 60_000L).coerceAtLeast(0L)
+        return when {
+            diffMin < 1L -> "Just now"
+            diffMin < 60L -> "${diffMin}m ago"
+            diffMin < 1440L -> "${diffMin / 60L}h ago"
+            diffMin < 10_080L -> "${diffMin / 1440L}d ago"
+            else -> shortDateFmt.format(Date(time))
+        }
+    }
+
     fun formatDueRelative(dueMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
         if (dueMillis <= 0L) return "No due time"
         val diff = dueMillis - nowMillis
         val absMinutes = abs(diff) / 60_000L
-        val duration = when {
-            absMinutes < 1L -> "<1m"
-            absMinutes < 60L -> "${absMinutes}m"
-            absMinutes < 1440L -> {
-                val h = absMinutes / 60L
-                val m = absMinutes % 60L
-                if (m == 0L) "${h}h" else "${h}h ${m}m"
-            }
-            else -> {
-                val d = absMinutes / 1440L
-                val h = (absMinutes % 1440L) / 60L
-                if (h == 0L) "${d}d" else "${d}d ${h}h"
-            }
-        }
+        val duration = formatDurationMinutes(absMinutes)
         return if (diff >= 0L) "Due in $duration" else "Overdue by $duration"
     }
 
@@ -255,13 +379,7 @@ object RelayFormatters {
         val doneStr = dateTimeFmt.format(doneDate)
         val dueDate = dueAt?.toDate() ?: return "Completed $doneStr"
         val diffMin = (dueDate.time - doneDate.time) / 60_000L
-        val delta = when {
-            diffMin > 60L -> "${diffMin / 60L}h ${diffMin % 60L}m early"
-            diffMin >= 1L -> "${diffMin}m early"
-            diffMin == 0L -> "right on time"
-            diffMin > -60L -> "${abs(diffMin)}m late"
-            else -> "${abs(diffMin) / 60L}h ${abs(diffMin) % 60L}m late"
-        }
+        val delta = formatDeltaMinutes(diffMin).lowercase(Locale.getDefault())
         return "Completed $doneStr ($delta)"
     }
 

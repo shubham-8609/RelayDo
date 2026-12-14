@@ -200,8 +200,8 @@ object RelayDoNotificationManager {
 
         val channel = when {
             type == ActivityEventType.MANUAL_NUDGE -> CHANNEL_OVERDUE
-            type == ActivityEventType.TASK_ASSIGNED && isHighImpact -> CHANNEL_URGENT
-            type == ActivityEventType.TASK_ASSIGNED -> CHANNEL_ASSIGNED
+            (type == ActivityEventType.TASK_ASSIGNED || type == ActivityEventType.TASK_REASSIGNED) && isHighImpact -> CHANNEL_URGENT
+            type == ActivityEventType.TASK_ASSIGNED || type == ActivityEventType.TASK_REASSIGNED -> CHANNEL_ASSIGNED
             else -> CHANNEL_UPDATES
         }
 
@@ -213,6 +213,7 @@ object RelayDoNotificationManager {
 
         val title = when (type) {
             ActivityEventType.TASK_ASSIGNED -> "${importanceTag}New Task: ${event.taskTitle}"
+            ActivityEventType.TASK_REASSIGNED -> "${importanceTag}Reassigned Task: ${event.taskTitle}"
             ActivityEventType.TASK_COMPLETED -> "Completed: ${event.taskTitle}"
             ActivityEventType.TASK_REFUSED -> "Refused: ${event.taskTitle}"
             ActivityEventType.RESCHEDULE_PROPOSED -> "New Time Suggested: ${event.taskTitle}"
@@ -220,6 +221,8 @@ object RelayDoNotificationManager {
             ActivityEventType.RESCHEDULE_DECLINED -> "Due Time Kept: ${event.taskTitle}"
             ActivityEventType.MANUAL_NUDGE -> "${importanceTag}Nudge: ${event.taskTitle}"
             ActivityEventType.TASK_DELETED -> "Task Deleted: ${event.taskTitle}"
+            ActivityEventType.GROUP_JOINED -> "Teammate Joined: ${event.groupName}"
+            ActivityEventType.MEMBER_LEFT -> "Teammate Left: ${event.groupName}"
         }
 
         val posted = postNotification(

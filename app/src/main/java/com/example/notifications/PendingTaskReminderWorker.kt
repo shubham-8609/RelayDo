@@ -63,7 +63,7 @@ class PendingTaskReminderWorker(
                     activeGroupIds = activeGroupIds,
                     groupsLoaded = true
                 )
-                !isLeftTeam && (
+                !task.deleted && !isLeftTeam && (
                     task.statusEnum() == TaskStatus.PENDING ||
                         task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED
                     )

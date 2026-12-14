@@ -2,13 +2,23 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user profile with owner-isolated PII.",
+      "description": "Authenticated user profile with owner-isolated PII and personal task analytics.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "description": "Firebase Auth UID matching document ID" },
         "displayName": { "type": "string", "description": "User display name (1..80 chars)" },
         "email": { "type": "string", "description": "Owner-private email address" },
         "photoUrl": { "type": "string", "description": "Optional profile avatar URL" },
+        "lastActiveAt": { "type": "string", "format": "date-time", "description": "Last active server timestamp" },
+        "totalTasksSent": { "type": "integer", "description": "Total tasks assigned to teammates" },
+        "totalTasksCompleted": { "type": "integer", "description": "Total tasks completed by this user" },
+        "onTimeCompletedCount": { "type": "integer", "description": "Tasks completed on or before dueAt" },
+        "totalTasksRefused": { "type": "integer", "description": "Total tasks refused by this user" },
+        "currentStreak": { "type": "integer", "description": "Current consecutive-day completion streak" },
+        "bestStreak": { "type": "integer", "description": "Highest consecutive-day completion streak" },
+        "lastCompletedAt": { "type": "string", "format": "date-time", "description": "Timestamp of most recent completion for streak tracking" },
+        "totalResponseTimeMinutes": { "type": "integer", "description": "Cumulative minutes between assignment and first response/completion" },
+        "responseCount": { "type": "integer", "description": "Count of measured task responses for average response latency" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
       },
@@ -16,7 +26,7 @@
     },
     "TaskGroup": {
       "title": "TaskGroup",
-      "description": "Shared Duo (max 2) or Squad (max 20) team joined via revocable invite code.",
+      "description": "Shared Duo (max 2) or Squad (max 20) team with per-member join timestamps and live activity pulse.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "description": "Group name (1..60 chars)" },
@@ -25,14 +35,21 @@
         "ownerId": { "type": "string", "description": "Creator Firebase Auth UID" },
         "memberUids": { "type": "array", "description": "Bounded list of member UIDs (1..maxMembers)" },
         "memberNames": { "type": "object", "description": "Map of member UID to display name (non-PII)" },
+        "memberJoinedAt": { "type": "object", "description": "Map of member UID to server join timestamp" },
         "inviteCode": { "type": "string", "description": "Unique 6-12 char uppercase alphanumeric invite code" },
         "inviteRevoked": { "type": "boolean", "description": "True when owner revoked the active invite link" },
         "lastUsedInviteCode": { "type": "string", "description": "Optional invite code verified during member join" },
-        "accentIndex": { "type": "integer", "description": "Group visual accent index (0..5)" },
+        "accentIndex": { "type": "integer", "description": "Optional legacy accent index (0..5)" },
+        "totalTasksAssigned": { "type": "integer", "description": "Total tasks assigned inside this team" },
+        "totalTasksCompleted": { "type": "integer", "description": "Total tasks completed inside this team" },
+        "totalTasksRefused": { "type": "integer", "description": "Total tasks refused inside this team" },
+        "totalTasksDeleted": { "type": "integer", "description": "Total tasks soft-deleted inside this team" },
+        "lastActivityAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest team event" },
+        "lastActivitySummary": { "type": "string", "description": "Short human-readable summary of latest team event (<= 160 chars)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
       },
-      "required": ["name", "type", "maxMembers", "ownerId", "memberUids", "memberNames", "inviteCode", "accentIndex", "createdAt", "updatedAt"]
+      "required": ["name", "type", "maxMembers", "ownerId", "memberUids", "memberNames", "inviteCode", "createdAt", "updatedAt"]
     },
     "GroupInvite": {
       "title": "GroupInvite",
@@ -51,7 +68,7 @@
     },
     "SharedTask": {
       "title": "SharedTask",
-      "description": "Single-assignee shared task with due time, silent/immediate notification toggle, refusal/reschedule controls, completion timestamp, and persistent overdue reminder settings.",
+      "description": "Single-assignee shared task with fine-grained lifecycle timestamps, counters, and immutable soft-delete archival.",
       "type": "object",
       "properties": {
         "groupId": { "type": "string" },
@@ -65,6 +82,7 @@
         "importance": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
         "category": { "type": "string", "enum": ["PRODUCTIVITY", "CHORES", "ERRANDS", "FITNESS", "STUDY", "PERSONAL"] },
         "cadence": { "type": "string", "enum": ["ONCE", "DAILY", "WEEKLY"] },
+        "originalDueAt": { "type": "string", "format": "date-time", "description": "Immutable initial due time set at creation" },
         "dueAt": { "type": "string", "format": "date-time" },
         "allowRefusal": { "type": "boolean" },
         "notifyImmediately": { "type": "boolean" },
@@ -72,11 +90,25 @@
         "overdueIntervalMinutes": { "type": "integer" },
         "overdueNudgeMessage": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REFUSED", "RESCHEDULE_PROPOSED"] },
+        "firstOpenedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when assignee first opened task details" },
+        "refusedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when task was refused" },
         "refusalReason": { "type": "string" },
         "proposedDueAt": { "type": "string", "format": "date-time" },
         "proposedReason": { "type": "string" },
+        "lastRescheduleProposedAt": { "type": "string", "format": "date-time" },
+        "lastRescheduleResolvedAt": { "type": "string", "format": "date-time" },
         "completedAt": { "type": "string", "format": "date-time" },
+        "completionDeltaMinutes": { "type": "integer", "description": "Signed minutes early (>0) or late (<0) relative to dueAt" },
+        "responseTimeMinutes": { "type": "integer", "description": "Elapsed minutes between assignment/reassignment and assignee response" },
         "lastNudgeAt": { "type": "string", "format": "date-time" },
+        "reassignedAt": { "type": "string", "format": "date-time" },
+        "nudgeCount": { "type": "integer" },
+        "rescheduleCount": { "type": "integer" },
+        "reassignmentCount": { "type": "integer" },
+        "deleted": { "type": "boolean", "description": "True when task is soft-deleted for archival history" },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "deletedByUid": { "type": "string" },
+        "deletedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -87,9 +119,40 @@
         "status", "createdAt", "updatedAt"
       ]
     },
+    "TaskTimelineEvent": {
+      "title": "TaskTimelineEvent",
+      "description": "Immutable chronological audit entry stored inside /tasks/{taskId}/events/{eventId}.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "groupId": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "CREATED", "OPENED", "NUDGED", "RESCHEDULE_PROPOSED",
+            "RESCHEDULE_APPROVED", "RESCHEDULE_DECLINED", "REASSIGNED",
+            "COMPLETED", "REFUSED", "SOFT_DELETED"
+          ]
+        },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "summary": { "type": "string" },
+        "note": { "type": "string" },
+        "previousDueAt": { "type": "string", "format": "date-time" },
+        "newDueAt": { "type": "string", "format": "date-time" },
+        "targetUid": { "type": "string" },
+        "targetName": { "type": "string" },
+        "participantUids": { "type": "array", "description": "Denormalized participant UIDs authorized to read this timeline entry" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "taskId", "groupId", "eventType", "actorUid", "actorName",
+        "summary", "participantUids", "createdAt"
+      ]
+    },
     "ActivityEvent": {
       "title": "ActivityEvent",
-      "description": "Real-time notification event delivered to a group member with importance badge and silent/immediate flag.",
+      "description": "Real-time notification event delivered to a group member with read timestamp and team/task context.",
       "type": "object",
       "properties": {
         "recipientUid": { "type": "string" },
@@ -105,11 +168,14 @@
           "type": "string",
           "enum": [
             "TASK_ASSIGNED", "TASK_COMPLETED", "TASK_REFUSED",
-            "RESCHEDULE_PROPOSED", "RESCHEDULE_APPROVED", "RESCHEDULE_DECLINED", "MANUAL_NUDGE"
+            "RESCHEDULE_PROPOSED", "RESCHEDULE_APPROVED", "RESCHEDULE_DECLINED",
+            "MANUAL_NUDGE", "TASK_DELETED", "TASK_REASSIGNED",
+            "GROUP_JOINED", "MEMBER_LEFT"
           ]
         },
         "message": { "type": "string" },
         "read": { "type": "boolean" },
+        "readAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -121,11 +187,11 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-isolated user profiles containing display name and private email."
+      "description": "Owner-isolated user profiles containing display name, private email, and personal completion analytics."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/TaskGroup" },
-      "description": "Duo and Squad groups scoped to memberUids with revocable invite links."
+      "description": "Duo and Squad teams scoped to memberUids with join timestamps, revocable invite links, and live activity pulse."
     },
     "/invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/GroupInvite" },
@@ -133,7 +199,11 @@
     },
     "/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/SharedTask" },
-      "description": "Single-assignee shared tasks readable by assigner and assignee."
+      "description": "Single-assignee shared tasks with fine-grained lifecycle timestamps and soft-delete archival."
+    },
+    "/tasks/{taskId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/TaskTimelineEvent" },
+      "description": "Immutable per-task chronological audit timeline scoped to denormalized participantUids."
     },
     "/activity/{eventId}": {
       "schema": { "$ref": "#/entities/ActivityEvent" },

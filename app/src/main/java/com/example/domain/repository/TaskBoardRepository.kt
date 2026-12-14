@@ -8,10 +8,13 @@ import com.example.data.model.TaskCadence
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskGroup
 import com.example.data.model.TaskImportance
+import com.example.data.model.TaskTimelineEvent
+import com.example.data.model.UserProfile
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Domain repository contract for RelayDo teams, invites, shared tasks, and activity events.
+ * Domain repository contract for RelayDo teams, invites, shared tasks, per-task timelines,
+ * personal user analytics, and activity events.
  *
  * ViewModels and use cases depend on this interface rather than the concrete Firebase
  * implementation ([com.example.data.firebase.RelayDoRepository]), enabling clean separation
@@ -21,9 +24,11 @@ interface TaskBoardRepository {
 
     // --- Real-Time Reactive Streams ---
 
+    fun observeCurrentUserProfile(): Flow<UserProfile?>
     fun observeGroups(): Flow<List<TaskGroup>>
     fun observeAssignedToMe(): Flow<List<SharedTask>>
     fun observeAssignedByMe(): Flow<List<SharedTask>>
+    fun observeTaskTimeline(taskId: String): Flow<List<TaskTimelineEvent>>
     fun observeActivity(): Flow<List<ActivityEvent>>
 
     // --- User Profile ---
@@ -42,7 +47,7 @@ interface TaskBoardRepository {
     suspend fun regenerateInviteLink(group: TaskGroup): Result<String>
     suspend fun lookupInvite(rawCodeOrLink: String): Result<GroupInvite>
     suspend fun joinGroupByInvite(invite: GroupInvite): Result<Unit>
-    suspend fun leaveGroup(groupId: String): Result<Unit>
+    suspend fun leaveGroup(group: TaskGroup): Result<Unit>
     suspend fun deleteGroup(group: TaskGroup): Result<Unit>
 
     // --- Shared Tasks ---
@@ -63,6 +68,7 @@ interface TaskBoardRepository {
         overdueNudgeMessage: String
     ): Result<String>
 
+    suspend fun markTaskOpened(task: SharedTask): Result<Unit>
     suspend fun completeTask(task: SharedTask): Result<Unit>
     suspend fun refuseTask(task: SharedTask, reason: String): Result<Unit>
     suspend fun proposeNewDueTime(

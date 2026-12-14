@@ -15,8 +15,8 @@ enum class TaskFilter(val label: String) {
 }
 
 /**
- * Pure, stateless domain rules governing task access, left-team restrictions,
- * team assignment eligibility, and list filtering.
+ * Pure, stateless domain rules governing task access, soft-delete archival locks,
+ * left-team restrictions, team assignment eligibility, and list filtering.
  *
  * Centralizing these rules here guarantees that UI screens, task cards,
  * detail sheets, ViewModels, and reminder schedulers all enforce identical
@@ -43,14 +43,14 @@ object TaskAccessPolicy {
 
     /**
      * Returns true when the user can mark [task] as completed.
-     * Disabled when the user has left the task's team.
+     * Disabled when the task is soft-deleted or the user has left its team.
      */
     fun canCompleteTask(
         task: SharedTask,
         currentUserId: String,
         isLeftTeam: Boolean
     ): Boolean {
-        if (isLeftTeam) return false
+        if (task.deleted || isLeftTeam) return false
         if (task.assigneeId != currentUserId) return false
         val status = task.statusEnum()
         return status == TaskStatus.PENDING || status == TaskStatus.RESCHEDULE_PROPOSED
@@ -58,14 +58,14 @@ object TaskAccessPolicy {
 
     /**
      * Returns true when the assignee can refuse or propose a new due time.
-     * Disabled when the user has left the task's team or refusal is locked.
+     * Disabled when the task is soft-deleted, refusal is locked, or user left the team.
      */
     fun canRespondToTask(
         task: SharedTask,
         currentUserId: String,
         isLeftTeam: Boolean
     ): Boolean {
-        if (isLeftTeam) return false
+        if (task.deleted || isLeftTeam) return false
         if (!task.allowRefusal) return false
         if (task.assigneeId != currentUserId) return false
         val status = task.statusEnum()
@@ -81,16 +81,17 @@ object TaskAccessPolicy {
         currentUserId: String,
         isLeftTeam: Boolean
     ): Boolean {
-        if (isLeftTeam) return false
+        if (task.deleted || isLeftTeam) return false
         return task.assignerId == currentUserId
     }
 
     /**
-     * Returns true when the current user is allowed to delete [task].
+     * Returns true when the current user is allowed to soft-delete [task].
      *
      * Matches Firestore Security Rules:
-     * - Assigner can always delete their own tasks.
-     * - Assignee can delete COMPLETED or REFUSED tasks, OR any task belonging
+     * - Soft-deleted tasks are terminally locked and cannot be deleted again.
+     * - Assigner can always soft-delete their own non-deleted tasks.
+     * - Assignee can soft-delete COMPLETED or REFUSED tasks, OR any task belonging
      *   to a team they have left (or that was deleted).
      */
     fun canDeleteTask(
@@ -98,6 +99,7 @@ object TaskAccessPolicy {
         currentUserId: String,
         isLeftTeam: Boolean
     ): Boolean {
+        if (task.deleted) return false
         if (task.assignerId == currentUserId) return true
         if (task.assigneeId == currentUserId) {
             if (isLeftTeam) return true
@@ -117,7 +119,7 @@ object TaskAccessPolicy {
     }
 
     /**
-     * Filters tasks for the Inbox screen by [statusFilter] and optional [categoryName].
+     * Filters active (non-deleted) tasks for the Inbox screen by [statusFilter] and optional [categoryName].
      */
     fun filterInboxTasks(
         tasks: List<SharedTask>,
@@ -128,6 +130,7 @@ object TaskAccessPolicy {
         nowMillis: Long
     ): List<SharedTask> {
         return tasks.filter { task ->
+            if (task.deleted) return@filter false
             val leftTeam = isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded)
             val statusMatches = when (statusFilter) {
                 TaskFilter.ACTIVE -> task.statusEnum() == TaskStatus.PENDING ||
@@ -142,7 +145,7 @@ object TaskAccessPolicy {
     }
 
     /**
-     * Filters tasks for the Sent screen by [statusFilter].
+     * Filters active (non-deleted) tasks for the Sent screen by [statusFilter].
      */
     fun filterSentTasks(
         tasks: List<SharedTask>,
@@ -152,6 +155,7 @@ object TaskAccessPolicy {
         nowMillis: Long
     ): List<SharedTask> {
         return tasks.filter { task ->
+            if (task.deleted) return@filter false
             val leftTeam = isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded)
             when (statusFilter) {
                 TaskFilter.ACTIVE -> task.statusEnum() == TaskStatus.PENDING ||

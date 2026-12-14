@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,7 +74,8 @@ private enum class HistoryFilter(val label: String) {
     BY_ME("Assigned by Me"),
     COMPLETED("Completed"),
     REFUSED("Refused"),
-    RESCHEDULED("Rescheduled")
+    RESCHEDULED("Rescheduled"),
+    DELETED("Deleted")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +92,7 @@ fun HistoryScreen(
 
     val sortedHistory = remember(allTasks) {
         allTasks.sortedByDescending {
-            it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L
+            it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L
         }
     }
 
@@ -101,7 +104,8 @@ fun HistoryScreen(
                 HistoryFilter.BY_ME -> task.assignerId == currentUserId
                 HistoryFilter.COMPLETED -> task.statusEnum() == TaskStatus.COMPLETED
                 HistoryFilter.REFUSED -> task.statusEnum() == TaskStatus.REFUSED
-                HistoryFilter.RESCHEDULED -> task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED
+                HistoryFilter.RESCHEDULED -> task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED || task.rescheduleCount > 0L
+                HistoryFilter.DELETED -> task.deleted
             }
         }
     }
@@ -109,6 +113,7 @@ fun HistoryScreen(
     val totalCount = sortedHistory.size
     val completedCount = sortedHistory.count { it.statusEnum() == TaskStatus.COMPLETED }
     val refusedCount = sortedHistory.count { it.statusEnum() == TaskStatus.REFUSED }
+    val deletedCount = sortedHistory.count { it.deleted }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -162,7 +167,7 @@ fun HistoryScreen(
                 item(key = "history_summary", contentType = "summary") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HistoryStatCard(
                             label = "TOTAL",
@@ -180,6 +185,12 @@ fun HistoryScreen(
                             label = "REFUSED",
                             value = refusedCount.toString(),
                             accent = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        HistoryStatCard(
+                            label = "DELETED",
+                            value = deletedCount.toString(),
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -285,7 +296,7 @@ private fun HistoryEntryCard(
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SmallIconPill(
@@ -294,6 +305,15 @@ private fun HistoryEntryCard(
                     container = statusColor.copy(alpha = 0.14f),
                     content = statusColor
                 )
+                if (task.deleted) {
+                    SmallIconPill(
+                        icon = Icons.Outlined.DeleteOutline,
+                        text = "Deleted",
+                        container = MaterialTheme.colorScheme.errorContainer,
+                        content = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = task.groupName,
                     style = MaterialTheme.typography.labelMedium,
@@ -370,6 +390,14 @@ private fun HistoryEntryCard(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
+                    if (task.deleted) {
+                        val who = task.deletedByName?.takeIf { it.isNotBlank() } ?: "Teammate"
+                        Text(
+                            text = "Deleted by $who • ${RelayFormatters.formatDateTime(task.deletedAt)}",
+                            style = RelayTypeTokens.TabularCaption,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 
@@ -384,6 +412,22 @@ private fun HistoryEntryCard(
                     container = MaterialTheme.colorScheme.surfaceContainerHigh,
                     content = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (task.nudgeCount > 0L) {
+                    SmallIconPill(
+                        icon = Icons.Outlined.NotificationsActive,
+                        text = "${task.nudgeCount} nudge${if (task.nudgeCount == 1L) "" else "s"}",
+                        container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        content = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (task.rescheduleCount > 0L) {
+                    SmallIconPill(
+                        icon = Icons.Outlined.EventRepeat,
+                        text = "${task.rescheduleCount}x moved",
+                        container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        content = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (!task.notifyImmediately) {
                     SmallIconPill(
                         icon = Icons.Outlined.NotificationsOff,

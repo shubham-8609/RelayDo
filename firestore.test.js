@@ -44,10 +44,35 @@ beforeEach(async () => {
   }
 });
 
-// Helper to seed a valid Duo or Squad group + invite atomically
+async function seedUserProfile(uid, displayName, email) {
+  const now = pastDate(20000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(uid).set({
+      uid,
+      displayName,
+      email,
+      lastActiveAt: now,
+      totalTasksSent: 0,
+      totalTasksCompleted: 0,
+      onTimeCompletedCount: 0,
+      totalTasksRefused: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      totalResponseTimeMinutes: 0,
+      responseCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
 async function seedGroupWithMembers(groupId, inviteCode, type, memberUids, memberNames) {
   const maxMembers = type === "DUO" ? 2 : 20;
-  const created = pastDate(10000);
+  const created = pastDate(15000);
+  const memberJoinedAt = {};
+  for (const uid of memberUids) {
+    memberJoinedAt[uid] = created;
+  }
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("groups").doc(groupId).set({
@@ -57,8 +82,16 @@ async function seedGroupWithMembers(groupId, inviteCode, type, memberUids, membe
       ownerId: memberUids[0],
       memberUids,
       memberNames,
+      memberJoinedAt,
       inviteCode,
+      inviteRevoked: false,
       accentIndex: 1,
+      totalTasksAssigned: 0,
+      totalTasksCompleted: 0,
+      totalTasksRefused: 0,
+      totalTasksDeleted: 0,
+      lastActivityAt: created,
+      lastActivitySummary: "Group initialized",
       createdAt: created,
       updatedAt: created,
     });
@@ -74,9 +107,42 @@ async function seedGroupWithMembers(groupId, inviteCode, type, memberUids, membe
   });
 }
 
-// --- 1. USERS COLLECTION (PII ISOLATION) ---
+function buildValidTaskPayload(overrides = {}) {
+  const now = pastDate(8000);
+  const due = futureDate(7200000);
+  return {
+    groupId: "grp_1",
+    groupName: "Launch Squad",
+    assignerId: ALICE_UID,
+    assignerName: "Alice",
+    assigneeId: BOB_UID,
+    assigneeName: "Bob",
+    title: "Finish sprint slides",
+    description: "Add Q4 roadmap",
+    importance: "HIGH",
+    category: "PRODUCTIVITY",
+    cadence: "ONCE",
+    originalDueAt: due,
+    dueAt: due,
+    allowRefusal: true,
+    notifyImmediately: true,
+    persistentOverdueEnabled: true,
+    overdueIntervalMinutes: 15,
+    overdueNudgeMessage: "Needs to be ready before standup!",
+    status: "PENDING",
+    nudgeCount: 0,
+    rescheduleCount: 0,
+    reassignmentCount: 0,
+    deleted: false,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
 
-test("Users: owner can create/read/update own profile; others & unauth denied", async () => {
+// --- 1. USERS COLLECTION (PII ISOLATION & PERSONAL ANALYTICS) ---
+
+test("Users: owner creates/updates profile with analytics; rejects cross-user, list, shadow fields, negative counters & future timestamps", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -89,6 +155,15 @@ test("Users: owner can create/read/update own profile; others & unauth denied", 
       uid: ALICE_UID,
       displayName: "Alice",
       email: "alice@example.com",
+      lastActiveAt: now,
+      totalTasksSent: 0,
+      totalTasksCompleted: 0,
+      onTimeCompletedCount: 0,
+      totalTasksRefused: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      totalResponseTimeMinutes: 0,
+      responseCount: 0,
       createdAt: now,
       updatedAt: now,
     })
@@ -98,6 +173,14 @@ test("Users: owner can create/read/update own profile; others & unauth denied", 
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       displayName: "Alice R.",
+      totalTasksCompleted: 3,
+      onTimeCompletedCount: 2,
+      currentStreak: 2,
+      bestStreak: 4,
+      lastCompletedAt: pastDate(1500),
+      totalResponseTimeMinutes: 45,
+      responseCount: 3,
+      lastActiveAt: pastDate(1000),
       updatedAt: pastDate(1000),
     })
   );
@@ -105,6 +188,13 @@ test("Users: owner can create/read/update own profile; others & unauth denied", 
   // PII isolation: Bob cannot read or list Alice's profile
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      totalTasksCompleted: 99,
+      updatedAt: pastDate(500),
+    })
+  );
+
   // Shadow field rejected
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
@@ -112,31 +202,55 @@ test("Users: owner can create/read/update own profile; others & unauth denied", 
       updatedAt: pastDate(500),
     })
   );
+
+  // Negative analytics counter rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      currentStreak: -1,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Tampered future timestamp rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lastActiveAt: futureDate(120000),
+      updatedAt: pastDate(500),
+    })
+  );
 });
 
-// --- 2. GROUPS & INVITES (DUO / SQUAD CREATION, JOIN & CAPACITY) ---
+// --- 2. GROUPS & INVITES (MEMBER JOIN DATES, TEAM PULSE, JOIN/LEAVE ALERTS, CAPACITY) ---
 
-test("Groups & Invites: batch create works, invite lookup works, Duo caps at 2 members", async () => {
+test("Groups & Invites: batch create with memberJoinedAt, join with GROUP_JOINED alert, Duo 2-member cap, and leave with MEMBER_LEFT alert", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = pastDate();
+  const now = pastDate(10000);
 
-  // Atomic batch create mirroring Kotlin GroupRepository.createGroup
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("groups").doc("grp_duo_1"), {
+  // Atomic batch create mirroring RelayDoRepository.createGroup
+  const createBatch = aliceDb.batch();
+  createBatch.set(aliceDb.collection("groups").doc("grp_duo_1"), {
     name: "Roommate Duo",
     type: "DUO",
     maxMembers: 2,
     ownerId: ALICE_UID,
     memberUids: [ALICE_UID],
     memberNames: { [ALICE_UID]: "Alice" },
+    memberJoinedAt: { [ALICE_UID]: now },
     inviteCode: "DUO123",
-    accentIndex: 2,
+    inviteRevoked: false,
+    accentIndex: 0,
+    totalTasksAssigned: 0,
+    totalTasksCompleted: 0,
+    totalTasksRefused: 0,
+    totalTasksDeleted: 0,
+    lastActivityAt: now,
+    lastActivitySummary: "Alice created Roommate Duo",
     createdAt: now,
     updatedAt: now,
   });
-  batch.set(aliceDb.collection("invites").doc("DUO123"), {
+  createBatch.set(aliceDb.collection("invites").doc("DUO123"), {
     inviteCode: "DUO123",
     groupId: "grp_duo_1",
     groupName: "Roommate Duo",
@@ -145,56 +259,176 @@ test("Groups & Invites: batch create works, invite lookup works, Duo caps at 2 m
     ownerId: ALICE_UID,
     createdAt: now,
   });
-  await assertSucceeds(batch.commit());
+  await assertSucceeds(createBatch.commit());
 
-  // Invites cannot be listed (anti-scraping), only direct get by secret code
+  // Invites cannot be listed; direct get by invite code succeeds
   await assertFails(bobDb.collection("invites").get());
   await assertSucceeds(bobDb.collection("invites").doc("DUO123").get());
-
-  // Outsider cannot read group before joining
   await assertFails(bobDb.collection("groups").doc("grp_duo_1").get());
 
-  // Joining with wrong invite code fails
+  // Wrong invite code rejected
   await assertFails(
     bobDb.collection("groups").doc("grp_duo_1").update({
       memberUids: [ALICE_UID, BOB_UID],
       memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberJoinedAt: { [ALICE_UID]: now, [BOB_UID]: pastDate(3000) },
       lastUsedInviteCode: "WRONG1",
-      updatedAt: pastDate(1000),
+      updatedAt: pastDate(3000),
     })
   );
 
-  // Joining with valid invite code succeeds
-  await assertSucceeds(
-    bobDb.collection("groups").doc("grp_duo_1").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
-      lastUsedInviteCode: "DUO123",
-      updatedAt: pastDate(1000),
-    })
-  );
+  // Bob joins atomically with memberJoinedAt + GROUP_JOINED alert to Alice
+  const joinTime = pastDate(3000);
+  const joinBatch = bobDb.batch();
+  joinBatch.update(bobDb.collection("groups").doc("grp_duo_1"), {
+    memberUids: [ALICE_UID, BOB_UID],
+    memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    memberJoinedAt: { [ALICE_UID]: now, [BOB_UID]: joinTime },
+    lastUsedInviteCode: "DUO123",
+    lastActivityAt: joinTime,
+    lastActivitySummary: "Bob joined Roommate Duo",
+    updatedAt: joinTime,
+  });
+  joinBatch.set(bobDb.collection("activity").doc("act_join_1"), {
+    recipientUid: ALICE_UID,
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    groupId: "grp_duo_1",
+    groupName: "Roommate Duo",
+    taskId: "grp_duo_1",
+    taskTitle: "Roommate Duo",
+    importance: "MEDIUM",
+    notifyImmediately: true,
+    eventType: "GROUP_JOINED",
+    message: 'Bob joined your Duo "Roommate Duo"',
+    read: false,
+    createdAt: joinTime,
+  });
+  await assertSucceeds(joinBatch.commit());
 
-  // Now Bob can query groups where memberUids contains Bob
+  // Scoped group list query succeeds; unfiltered fails
   await assertSucceeds(
     bobDb.collection("groups").where("memberUids", "array-contains", BOB_UID).get()
   );
-  // Unfiltered groups query rejected
   await assertFails(bobDb.collection("groups").get());
 
-  // 3rd person Charlie cannot join a DUO (maxMembers == 2)
+  // 3rd person Charlie blocked from joining DUO (maxMembers == 2)
   await assertFails(
     charlieDb.collection("groups").doc("grp_duo_1").update({
       memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
       memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob", [CHARLIE_UID]: "Charlie" },
+      memberJoinedAt: { [ALICE_UID]: now, [BOB_UID]: joinTime, [CHARLIE_UID]: pastDate(2000) },
       lastUsedInviteCode: "DUO123",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Outsider Charlie cannot update group telemetry (Action 6)
+  await assertFails(
+    charlieDb.collection("groups").doc("grp_duo_1").update({
+      totalTasksAssigned: 5,
+      lastActivitySummary: "Hijacked",
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Active member Bob CAN update team telemetry (Action 6)
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_duo_1").update({
+      totalTasksCompleted: 1,
+      lastActivityAt: pastDate(1200),
+      lastActivitySummary: 'Bob completed "Clean kitchen"',
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Bob leaves atomically with MEMBER_LEFT alert to Alice
+  const leaveTime = pastDate(800);
+  const leaveBatch = bobDb.batch();
+  leaveBatch.update(bobDb.collection("groups").doc("grp_duo_1"), {
+    memberUids: [ALICE_UID],
+    lastActivityAt: leaveTime,
+    lastActivitySummary: "Bob left Roommate Duo",
+    updatedAt: leaveTime,
+  });
+  leaveBatch.set(bobDb.collection("activity").doc("act_leave_1"), {
+    recipientUid: ALICE_UID,
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    groupId: "grp_duo_1",
+    groupName: "Roommate Duo",
+    taskId: "grp_duo_1",
+    taskTitle: "Roommate Duo",
+    importance: "LOW",
+    notifyImmediately: true,
+    eventType: "MEMBER_LEFT",
+    message: 'Bob left "Roommate Duo"',
+    read: false,
+    createdAt: leaveTime,
+  });
+  await assertSucceeds(leaveBatch.commit());
+
+  await assertSucceeds(aliceDb.collection("activity").doc("act_join_1").get());
+  await assertSucceeds(aliceDb.collection("activity").doc("act_leave_1").get());
+});
+
+test("Groups: owner can revoke invite link blocking joins, and rotate to a fresh link", async () => {
+  await seedGroupWithMembers("grp_rev", "OLD123", "SQUAD", [ALICE_UID], {
+    [ALICE_UID]: "Alice",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const revokeBatch = aliceDb.batch();
+  revokeBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
+    inviteRevoked: true,
+    updatedAt: pastDate(2000),
+  });
+  revokeBatch.delete(aliceDb.collection("invites").doc("OLD123"));
+  await assertSucceeds(revokeBatch.commit());
+
+  await assertFails(
+    bobDb.collection("groups").doc("grp_rev").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastUsedInviteCode: "OLD123",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  const rotateBatch = aliceDb.batch();
+  rotateBatch.set(aliceDb.collection("invites").doc("NEW789"), {
+    inviteCode: "NEW789",
+    groupId: "grp_rev",
+    groupName: "Launch Squad",
+    groupType: "SQUAD",
+    maxMembers: 20,
+    ownerId: ALICE_UID,
+    createdAt: pastDate(900),
+  });
+  rotateBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
+    inviteCode: "NEW789",
+    inviteRevoked: false,
+    updatedAt: pastDate(900),
+  });
+  await assertSucceeds(rotateBatch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_rev").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastUsedInviteCode: "NEW789",
       updatedAt: pastDate(500),
     })
   );
 });
 
-// --- 3. TASKS: CREATE, COMPLETE, REFUSE, RESCHEDULE, NUDGE & TERMINAL LOCK ---
+// --- 3. TASKS + /tasks/{taskId}/events IMMUTABLE TIMELINE SUBCOLLECTION ---
 
-test("Tasks: assigner creates, assignee completes with timestamp, terminal lock blocks edits", async () => {
+test("Tasks & Timeline: full atomic lifecycle (CREATE -> OPENED once -> NUDGE -> COMPLETED -> terminal lock) & timeline isolation", async () => {
+  await seedUserProfile(ALICE_UID, "Alice", "alice@example.com");
+  await seedUserProfile(BOB_UID, "Bob", "bob@example.com");
   await seedGroupWithMembers("grp_1", "SQD999", "SQUAD", [ALICE_UID, BOB_UID], {
     [ALICE_UID]: "Alice",
     [BOB_UID]: "Bob",
@@ -203,31 +437,14 @@ test("Tasks: assigner creates, assignee completes with timestamp, terminal lock 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = pastDate();
-
-  const taskPayload = {
-    groupId: "grp_1",
-    groupName: "Launch Squad",
-    assignerId: ALICE_UID,
-    assignerName: "Alice",
-    assigneeId: BOB_UID,
-    assigneeName: "Bob",
-    title: "Finish sprint slides",
-    description: "Add Q4 roadmap",
-    importance: "HIGH",
-    category: "PRODUCTIVITY",
-    cadence: "ONCE",
-    dueAt: futureDate(7200000),
+  const createTs = pastDate(8000);
+  const taskPayload = buildValidTaskPayload({
     allowRefusal: false,
-    persistentOverdueEnabled: true,
-    overdueIntervalMinutes: 15,
-    overdueNudgeMessage: "Needs to be ready before standup!",
-    status: "PENDING",
-    createdAt: now,
-    updatedAt: now,
-  };
+    createdAt: createTs,
+    updatedAt: createTs,
+  });
 
-  // Non-member Charlie cannot create task in grp_1
+  // Non-member Charlie cannot create task
   await assertFails(
     charlieDb.collection("tasks").doc("task_bad").set({
       ...taskPayload,
@@ -235,7 +452,7 @@ test("Tasks: assigner creates, assignee completes with timestamp, terminal lock 
     })
   );
 
-  // @DocumentId `id` field must be rejected
+  // @DocumentId `id` field rejected
   await assertFails(
     aliceDb.collection("tasks").doc("task_with_id").set({
       id: "task_with_id",
@@ -243,25 +460,139 @@ test("Tasks: assigner creates, assignee completes with timestamp, terminal lock 
     })
   );
 
-  // Alice assigns task to Bob
-  await assertSucceeds(aliceDb.collection("tasks").doc("task_1").set(taskPayload));
+  // Atomic createTask batch: task + CREATED timeline event + TASK_ASSIGNED activity + group counter + assigner user stats
+  const createBatch = aliceDb.batch();
+  const taskRef = aliceDb.collection("tasks").doc("task_1");
+  createBatch.set(taskRef, taskPayload);
+  createBatch.set(taskRef.collection("events").doc("ev_created"), {
+    taskId: "task_1",
+    groupId: "grp_1",
+    eventType: "CREATED",
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    summary: 'Alice assigned "Finish sprint slides" to Bob',
+    note: "Add Q4 roadmap",
+    newDueAt: taskPayload.dueAt,
+    targetUid: BOB_UID,
+    targetName: "Bob",
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: createTs,
+  });
+  createBatch.set(aliceDb.collection("activity").doc("act_created"), {
+    recipientUid: BOB_UID,
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    groupId: "grp_1",
+    groupName: "Launch Squad",
+    taskId: "task_1",
+    taskTitle: "Finish sprint slides",
+    importance: "HIGH",
+    notifyImmediately: true,
+    eventType: "TASK_ASSIGNED",
+    message: 'Alice assigned "Finish sprint slides" (High)',
+    read: false,
+    createdAt: createTs,
+  });
+  createBatch.update(aliceDb.collection("groups").doc("grp_1"), {
+    totalTasksAssigned: 1,
+    lastActivityAt: createTs,
+    lastActivitySummary: 'Alice assigned "Finish sprint slides" to Bob',
+    updatedAt: createTs,
+  });
+  createBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    totalTasksSent: 1,
+    lastActiveAt: createTs,
+    updatedAt: createTs,
+  });
+  await assertSucceeds(createBatch.commit());
 
-  // Scoped queries matching Kotlin TaskRepository succeed; unfiltered fails
-  await assertSucceeds(
-    bobDb.collection("tasks").where("assigneeId", "==", BOB_UID).get()
-  );
-  await assertSucceeds(
-    aliceDb.collection("tasks").where("assignerId", "==", ALICE_UID).get()
-  );
+  // Scoped task & timeline queries succeed; unfiltered queries & outsider Charlie fail
+  await assertSucceeds(bobDb.collection("tasks").where("assigneeId", "==", BOB_UID).get());
+  await assertSucceeds(aliceDb.collection("tasks").where("assignerId", "==", ALICE_UID).get());
   await assertFails(bobDb.collection("tasks").get());
   await assertFails(charlieDb.collection("tasks").doc("task_1").get());
 
-  // Because allowRefusal is false, Bob CANNOT refuse or propose reschedule
+  await assertSucceeds(
+    bobDb.collection("tasks").doc("task_1").collection("events")
+      .where("participantUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_1").collection("events")
+      .where("participantUids", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(bobDb.collection("tasks").doc("task_1").collection("events").get());
+  await assertFails(charlieDb.collection("tasks").doc("task_1").collection("events").doc("ev_created").get());
+  await assertFails(
+    charlieDb.collection("tasks").doc("task_1").collection("events")
+      .where("participantUids", "array-contains", ALICE_UID).get()
+  );
+  const charlieTimelineSnap = await assertSucceeds(
+    charlieDb.collection("tasks").doc("task_1").collection("events")
+      .where("participantUids", "array-contains", CHARLIE_UID).get()
+  );
+  if (charlieTimelineSnap.size !== 0) {
+    throw new Error(`Expected 0 timeline docs for outsider Charlie, got ${charlieTimelineSnap.size}`);
+  }
+
+  // Timeline events are strictly append-only (no update/delete even by participants)
+  await assertFails(
+    aliceDb.collection("tasks").doc("task_1").collection("events").doc("ev_created").update({
+      summary: "Tampered history",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("tasks").doc("task_1").collection("events").doc("ev_created").delete()
+  );
+
+  // Forged actorUid on timeline event rejected
+  await assertFails(
+    bobDb.collection("tasks").doc("task_1").collection("events").doc("ev_forged").set({
+      taskId: "task_1",
+      groupId: "grp_1",
+      eventType: "OPENED",
+      actorUid: ALICE_UID,
+      actorName: "Alice",
+      summary: "Forged actor",
+      participantUids: [ALICE_UID, BOB_UID],
+      createdAt: pastDate(5000),
+    })
+  );
+
+  // Action 0: Bob silently records firstOpenedAt + OPENED timeline event ONCE
+  const openTs = pastDate(5000);
+  const openBatch = bobDb.batch();
+  openBatch.update(bobDb.collection("tasks").doc("task_1"), {
+    firstOpenedAt: openTs,
+    updatedAt: openTs,
+  });
+  openBatch.set(bobDb.collection("tasks").doc("task_1").collection("events").doc("ev_opened"), {
+    taskId: "task_1",
+    groupId: "grp_1",
+    eventType: "OPENED",
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    summary: "Bob opened task details",
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: openTs,
+  });
+  await assertSucceeds(openBatch.commit());
+
+  // Second firstOpenedAt write MUST be rejected (one-shot guard)
+  await assertFails(
+    bobDb.collection("tasks").doc("task_1").update({
+      firstOpenedAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // allowRefusal=false blocks refusal and reschedule proposals
   await assertFails(
     bobDb.collection("tasks").doc("task_1").update({
       status: "REFUSED",
+      refusedAt: pastDate(3500),
       refusalReason: "Too busy",
-      updatedAt: pastDate(1000),
+      responseTimeMinutes: 10,
+      updatedAt: pastDate(3500),
     })
   );
   await assertFails(
@@ -269,28 +600,89 @@ test("Tasks: assigner creates, assignee completes with timestamp, terminal lock 
       status: "RESCHEDULE_PROPOSED",
       proposedDueAt: futureDate(14400000),
       proposedReason: "Need 2 more hours",
-      updatedAt: pastDate(1000),
+      lastRescheduleProposedAt: pastDate(3500),
+      rescheduleCount: 1,
+      responseTimeMinutes: 10,
+      updatedAt: pastDate(3500),
     })
   );
 
-  // Assigner sends a manual nudge
-  await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_1").update({
-      lastNudgeAt: pastDate(2000),
-      updatedAt: pastDate(2000),
-    })
-  );
+  // Action 5: Assigner sends manual nudge with nudgeCount + NUDGED timeline event
+  const nudgeTs = pastDate(3000);
+  const nudgeBatch = aliceDb.batch();
+  nudgeBatch.update(aliceDb.collection("tasks").doc("task_1"), {
+    lastNudgeAt: nudgeTs,
+    nudgeCount: 1,
+    updatedAt: nudgeTs,
+  });
+  nudgeBatch.set(aliceDb.collection("tasks").doc("task_1").collection("events").doc("ev_nudge"), {
+    taskId: "task_1",
+    groupId: "grp_1",
+    eventType: "NUDGED",
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    summary: "Alice sent nudge #1",
+    note: "Needs to be ready before standup!",
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: nudgeTs,
+  });
+  await assertSucceeds(nudgeBatch.commit());
 
-  // Assignee marks task COMPLETED with valid server timestamp
-  await assertSucceeds(
-    bobDb.collection("tasks").doc("task_1").update({
-      status: "COMPLETED",
-      completedAt: pastDate(1000),
-      updatedAt: pastDate(1000),
-    })
-  );
+  // Action 1: Assignee completes task atomically with metrics, timeline, activity, group counter, and own user streak
+  const doneTs = pastDate(1500);
+  const completeBatch = bobDb.batch();
+  completeBatch.update(bobDb.collection("tasks").doc("task_1"), {
+    status: "COMPLETED",
+    completedAt: doneTs,
+    completionDeltaMinutes: 118,
+    responseTimeMinutes: 1,
+    updatedAt: doneTs,
+  });
+  completeBatch.set(bobDb.collection("tasks").doc("task_1").collection("events").doc("ev_done"), {
+    taskId: "task_1",
+    groupId: "grp_1",
+    eventType: "COMPLETED",
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    summary: 'Bob completed "Finish sprint slides" (1h 58m early)',
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: doneTs,
+  });
+  completeBatch.set(bobDb.collection("activity").doc("act_done"), {
+    recipientUid: ALICE_UID,
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    groupId: "grp_1",
+    groupName: "Launch Squad",
+    taskId: "task_1",
+    taskTitle: "Finish sprint slides",
+    importance: "HIGH",
+    notifyImmediately: true,
+    eventType: "TASK_COMPLETED",
+    message: 'Bob completed "Finish sprint slides" (1h 58m early)',
+    read: false,
+    createdAt: doneTs,
+  });
+  completeBatch.update(bobDb.collection("groups").doc("grp_1"), {
+    totalTasksCompleted: 1,
+    lastActivityAt: doneTs,
+    lastActivitySummary: 'Bob completed "Finish sprint slides"',
+    updatedAt: doneTs,
+  });
+  completeBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    totalTasksCompleted: 1,
+    onTimeCompletedCount: 1,
+    currentStreak: 1,
+    bestStreak: 1,
+    lastCompletedAt: doneTs,
+    totalResponseTimeMinutes: 1,
+    responseCount: 1,
+    lastActiveAt: doneTs,
+    updatedAt: doneTs,
+  });
+  await assertSucceeds(completeBatch.commit());
 
-  // Terminal state lock: neither assigner nor assignee can mutate COMPLETED task
+  // Terminal state lock: neither assigner nor assignee can mutate status/title after COMPLETED
   await assertFails(
     aliceDb.collection("tasks").doc("task_1").update({
       title: "Tampered after completion",
@@ -306,75 +698,375 @@ test("Tasks: assigner creates, assignee completes with timestamp, terminal lock 
   );
 });
 
-test("Tasks: allowRefusal=true enables reschedule proposal & assigner approval, plus refusal", async () => {
-  await seedGroupWithMembers("grp_2", "REF456", "DUO", [ALICE_UID, BOB_UID], {
+test("Tasks & Timeline: reschedule propose/approve, refusal, and reassignment with 3-participant timeline", async () => {
+  await seedGroupWithMembers("grp_2", "REF456", "SQUAD", [ALICE_UID, BOB_UID, CHARLIE_UID], {
+    [ALICE_UID]: "Alice",
+    [BOB_UID]: "Bob",
+    [CHARLIE_UID]: "Charlie",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const origDue = futureDate(3600000);
+  const taskPayload = buildValidTaskPayload({
+    groupId: "grp_2",
+    groupName: "Launch Squad",
+    title: "Buy groceries",
+    originalDueAt: origDue,
+    dueAt: origDue,
+    allowRefusal: true,
+  });
+
+  await assertSucceeds(aliceDb.collection("tasks").doc("task_ref").set(taskPayload));
+
+  // Action 3: Bob proposes reschedule with rescheduleCount + timeline
+  const proposedDue = futureDate(10800000);
+  const propTs = pastDate(4000);
+  const propBatch = bobDb.batch();
+  propBatch.update(bobDb.collection("tasks").doc("task_ref"), {
+    status: "RESCHEDULE_PROPOSED",
+    proposedDueAt: proposedDue,
+    proposedReason: "Stuck in class until 6 PM",
+    lastRescheduleProposedAt: propTs,
+    rescheduleCount: 1,
+    responseTimeMinutes: 2,
+    updatedAt: propTs,
+  });
+  propBatch.set(bobDb.collection("tasks").doc("task_ref").collection("events").doc("ev_prop"), {
+    taskId: "task_ref",
+    groupId: "grp_2",
+    eventType: "RESCHEDULE_PROPOSED",
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    summary: "Bob suggested a new due time",
+    note: "Stuck in class until 6 PM",
+    previousDueAt: origDue,
+    newDueAt: proposedDue,
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: propTs,
+  });
+  await assertSucceeds(propBatch.commit());
+
+  // Action 4: Alice approves reschedule with lastRescheduleResolvedAt
+  const resolveTs = pastDate(3000);
+  const approveBatch = aliceDb.batch();
+  approveBatch.update(aliceDb.collection("tasks").doc("task_ref"), {
+    status: "PENDING",
+    dueAt: proposedDue,
+    proposedDueAt: null,
+    proposedReason: null,
+    lastRescheduleResolvedAt: resolveTs,
+    updatedAt: resolveTs,
+  });
+  approveBatch.set(aliceDb.collection("tasks").doc("task_ref").collection("events").doc("ev_app"), {
+    taskId: "task_ref",
+    groupId: "grp_2",
+    eventType: "RESCHEDULE_APPROVED",
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    summary: "Alice approved new due time",
+    previousDueAt: origDue,
+    newDueAt: proposedDue,
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: resolveTs,
+  });
+  await assertSucceeds(approveBatch.commit());
+
+  // Action 2: Bob refuses task
+  const refTs = pastDate(2000);
+  const refuseBatch = bobDb.batch();
+  refuseBatch.update(bobDb.collection("tasks").doc("task_ref"), {
+    status: "REFUSED",
+    refusedAt: refTs,
+    refusalReason: "Store is closed",
+    responseTimeMinutes: 2,
+    updatedAt: refTs,
+  });
+  refuseBatch.set(bobDb.collection("tasks").doc("task_ref").collection("events").doc("ev_ref"), {
+    taskId: "task_ref",
+    groupId: "grp_2",
+    eventType: "REFUSED",
+    actorUid: BOB_UID,
+    actorName: "Bob",
+    summary: 'Bob refused "Buy groceries"',
+    note: "Store is closed",
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: refTs,
+  });
+  await assertSucceeds(refuseBatch.commit());
+
+  // Action 6: Alice reassigns refused task to Charlie + resets firstOpenedAt + logs REASSIGNED timeline + TASK_REASSIGNED activity
+  const reassTs = pastDate(1000);
+  const newDue = futureDate(18000000);
+  const reassignBatch = aliceDb.batch();
+  reassignBatch.update(aliceDb.collection("tasks").doc("task_ref"), {
+    assigneeId: CHARLIE_UID,
+    assigneeName: "Charlie",
+    dueAt: newDue,
+    status: "PENDING",
+    firstOpenedAt: null,
+    refusalReason: null,
+    refusedAt: null,
+    proposedDueAt: null,
+    proposedReason: null,
+    reassignedAt: reassTs,
+    reassignmentCount: 1,
+    updatedAt: reassTs,
+  });
+  reassignBatch.set(aliceDb.collection("tasks").doc("task_ref").collection("events").doc("ev_reass"), {
+    taskId: "task_ref",
+    groupId: "grp_2",
+    eventType: "REASSIGNED",
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    summary: 'Alice reassigned "Buy groceries" to Charlie',
+    previousDueAt: proposedDue,
+    newDueAt: newDue,
+    targetUid: CHARLIE_UID,
+    targetName: "Charlie",
+    participantUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+    createdAt: reassTs,
+  });
+  reassignBatch.set(aliceDb.collection("activity").doc("act_reass"), {
+    recipientUid: CHARLIE_UID,
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    groupId: "grp_2",
+    groupName: "Launch Squad",
+    taskId: "task_ref",
+    taskTitle: "Buy groceries",
+    importance: "HIGH",
+    notifyImmediately: true,
+    eventType: "TASK_REASSIGNED",
+    message: 'Alice reassigned "Buy groceries" to you',
+    read: false,
+    createdAt: reassTs,
+  });
+  await assertSucceeds(reassignBatch.commit());
+
+  // Charlie can now read the reassigned task, its REASSIGNED event, and the TASK_REASSIGNED alert
+  await assertSucceeds(charlieDb.collection("tasks").doc("task_ref").get());
+  await assertSucceeds(
+    charlieDb.collection("tasks").doc("task_ref").collection("events")
+      .where("participantUids", "array-contains", CHARLIE_UID).get()
+  );
+  await assertSucceeds(charlieDb.collection("activity").doc("act_reass").get());
+});
+
+// --- 4. SOFT-DELETE ARCHIVAL, TERMINAL LOCK & HARD DELETE DENIAL ---
+
+test("Tasks: hard delete is ALWAYS denied; soft-delete archives task, locks mutations, and notifies assignee", async () => {
+  await seedGroupWithMembers("grp_del", "DEL888", "DUO", [ALICE_UID, BOB_UID], {
     [ALICE_UID]: "Alice",
     [BOB_UID]: "Bob",
   });
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = pastDate();
 
   await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_ref").set({
-      groupId: "grp_2",
-      groupName: "Study Duo",
-      assignerId: ALICE_UID,
-      assignerName: "Alice",
-      assigneeId: BOB_UID,
-      assigneeName: "Bob",
-      title: "Buy groceries",
-      description: "Milk and fruit",
-      importance: "MEDIUM",
-      category: "ERRANDS",
-      cadence: "DAILY",
-      dueAt: futureDate(3600000),
-      allowRefusal: true,
-      persistentOverdueEnabled: false,
-      overdueIntervalMinutes: 30,
-      overdueNudgeMessage: "",
-      status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
+    aliceDb.collection("tasks").doc("task_del_1").set(
+      buildValidTaskPayload({
+        groupId: "grp_del",
+        groupName: "Study Duo",
+        title: "Draft slide deck",
+      })
+    )
+  );
+
+  // Hard delete is ALWAYS forbidden (even by assigner)
+  await assertFails(aliceDb.collection("tasks").doc("task_del_1").delete());
+  await assertFails(bobDb.collection("tasks").doc("task_del_1").delete());
+
+  // Assignee CANNOT soft-delete an active PENDING task while still in the team
+  await assertFails(
+    bobDb.collection("tasks").doc("task_del_1").update({
+      deleted: true,
+      deletedAt: pastDate(2000),
+      deletedByUid: BOB_UID,
+      deletedByName: "Bob",
+      updatedAt: pastDate(2000),
     })
   );
 
-  // Bob proposes a new due time
-  const proposedDue = futureDate(10800000);
+  // Assigner atomically soft-deletes task + SOFT_DELETED timeline + TASK_DELETED activity + group counter
+  const delTs = pastDate(1000);
+  const softDelBatch = aliceDb.batch();
+  softDelBatch.update(aliceDb.collection("tasks").doc("task_del_1"), {
+    deleted: true,
+    deletedAt: delTs,
+    deletedByUid: ALICE_UID,
+    deletedByName: "Alice",
+    updatedAt: delTs,
+  });
+  softDelBatch.set(aliceDb.collection("tasks").doc("task_del_1").collection("events").doc("ev_del"), {
+    taskId: "task_del_1",
+    groupId: "grp_del",
+    eventType: "SOFT_DELETED",
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    summary: 'Alice archived & deleted "Draft slide deck"',
+    participantUids: [ALICE_UID, BOB_UID],
+    createdAt: delTs,
+  });
+  softDelBatch.set(aliceDb.collection("activity").doc("act_del_1"), {
+    recipientUid: BOB_UID,
+    actorUid: ALICE_UID,
+    actorName: "Alice",
+    groupId: "grp_del",
+    groupName: "Study Duo",
+    taskId: "task_del_1",
+    taskTitle: "Draft slide deck",
+    importance: "HIGH",
+    notifyImmediately: true,
+    eventType: "TASK_DELETED",
+    message: 'Alice deleted task "Draft slide deck"',
+    read: false,
+    createdAt: delTs,
+  });
+  softDelBatch.update(aliceDb.collection("groups").doc("grp_del"), {
+    totalTasksDeleted: 1,
+    lastActivityAt: delTs,
+    lastActivitySummary: 'Alice deleted "Draft slide deck"',
+    updatedAt: delTs,
+  });
+  await assertSucceeds(softDelBatch.commit());
+
+  // Both assigner and assignee can STILL read the soft-deleted task & its timeline for history!
+  await assertSucceeds(aliceDb.collection("tasks").doc("task_del_1").get());
+  await assertSucceeds(bobDb.collection("tasks").doc("task_del_1").get());
   await assertSucceeds(
-    bobDb.collection("tasks").doc("task_ref").update({
-      status: "RESCHEDULE_PROPOSED",
-      proposedDueAt: proposedDue,
-      proposedReason: "Stuck in class until 6 PM",
-      updatedAt: pastDate(1000),
-    })
+    bobDb.collection("tasks").doc("task_del_1").collection("events")
+      .where("participantUids", "array-contains", BOB_UID).get()
   );
 
-  // Alice approves new due time
-  await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_ref").update({
-      status: "PENDING",
-      dueAt: proposedDue,
-      proposedDueAt: null,
-      proposedReason: null,
-      updatedAt: pastDate(800),
+  // Soft-deleted task is permanently locked against ALL further updates
+  await assertFails(
+    bobDb.collection("tasks").doc("task_del_1").update({
+      status: "COMPLETED",
+      completedAt: pastDate(500),
+      updatedAt: pastDate(500),
     })
   );
-
-  // Bob refuses task
-  await assertSucceeds(
-    bobDb.collection("tasks").doc("task_ref").update({
-      status: "REFUSED",
-      refusalReason: "Store is closed",
+  await assertFails(
+    aliceDb.collection("tasks").doc("task_del_1").update({
+      lastNudgeAt: pastDate(500),
+      nudgeCount: 1,
       updatedAt: pastDate(500),
     })
   );
 });
 
-// --- 4. ACTIVITY EVENTS (REAL-TIME ALERTS) ---
+test("Tasks: assignee can soft-delete COMPLETED tasks, or PENDING tasks after leaving the team", async () => {
+  await seedGroupWithMembers("grp_leave", "LVE777", "DUO", [ALICE_UID, BOB_UID], {
+    [ALICE_UID]: "Alice",
+    [BOB_UID]: "Bob",
+  });
 
-test("Activity: group member can emit alert to teammate; recipient reads & marks read; outsiders blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_comp").set(
+      buildValidTaskPayload({
+        groupId: "grp_leave",
+        groupName: "Study Duo",
+        title: "Read chapter 3",
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("tasks").doc("task_left").set(
+      buildValidTaskPayload({
+        groupId: "grp_leave",
+        groupName: "Study Duo",
+        title: "Return library books",
+      })
+    )
+  );
+
+  // Complete task_comp -> Bob CAN soft-delete it
+  await assertSucceeds(
+    bobDb.collection("tasks").doc("task_comp").update({
+      status: "COMPLETED",
+      completedAt: pastDate(3000),
+      completionDeltaMinutes: 50,
+      responseTimeMinutes: 1,
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("tasks").doc("task_comp").update({
+      deleted: true,
+      deletedAt: pastDate(2500),
+      deletedByUid: BOB_UID,
+      deletedByName: "Bob",
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // While still in grp_leave, Bob CANNOT soft-delete PENDING task_left
+  await assertFails(
+    bobDb.collection("tasks").doc("task_left").update({
+      deleted: true,
+      deletedAt: pastDate(2000),
+      deletedByUid: BOB_UID,
+      deletedByName: "Bob",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Bob leaves grp_leave -> now he CAN soft-delete task_left
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_leave").update({
+      memberUids: [ALICE_UID],
+      lastActivityAt: pastDate(1500),
+      lastActivitySummary: "Bob left Study Duo",
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("tasks").doc("task_left").update({
+      deleted: true,
+      deletedAt: pastDate(1000),
+      deletedByUid: BOB_UID,
+      deletedByName: "Bob",
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("Tasks & Groups: solo team cannot assign tasks, and owner can delete group card", async () => {
+  await seedGroupWithMembers("grp_solo", "SOLO11", "DUO", [ALICE_UID], {
+    [ALICE_UID]: "Alice",
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertFails(
+    aliceDb.collection("tasks").doc("task_solo_fail").set(
+      buildValidTaskPayload({
+        groupId: "grp_solo",
+        groupName: "Study Duo",
+        assigneeId: ALICE_UID,
+        assigneeName: "Alice",
+      })
+    )
+  );
+
+  await assertFails(bobDb.collection("groups").doc("grp_solo").delete());
+
+  const delBatch = aliceDb.batch();
+  delBatch.delete(aliceDb.collection("groups").doc("grp_solo"));
+  delBatch.delete(aliceDb.collection("invites").doc("SOLO11"));
+  await assertSucceeds(delBatch.commit());
+});
+
+// --- 5. ACTIVITY EVENTS (READ RECEIPT TIMESTAMP & ANTI-SPAM) ---
+
+test("Activity: member sends alert, outsider spam fails, recipient reads with readAt timestamp & deletes", async () => {
   await seedGroupWithMembers("grp_act", "ACT777", "DUO", [ALICE_UID, BOB_UID], {
     [ALICE_UID]: "Alice",
     [BOB_UID]: "Bob",
@@ -383,9 +1075,8 @@ test("Activity: group member can emit alert to teammate; recipient reads & marks
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = pastDate();
+  const now = pastDate(4000);
 
-  // Alice notifies Bob about an assigned task
   await assertSucceeds(
     aliceDb.collection("activity").doc("evt_1").set({
       recipientUid: BOB_UID,
@@ -395,6 +1086,8 @@ test("Activity: group member can emit alert to teammate; recipient reads & marks
       groupName: "Study Duo",
       taskId: "task_1",
       taskTitle: "Read Chapter 4",
+      importance: "MEDIUM",
+      notifyImmediately: true,
       eventType: "TASK_ASSIGNED",
       message: "Alice assigned 'Read Chapter 4' to you",
       read: false,
@@ -419,278 +1112,18 @@ test("Activity: group member can emit alert to teammate; recipient reads & marks
     })
   );
 
-  // Bob queries own activity & marks read
-  await assertSucceeds(
-    bobDb.collection("activity").where("recipientUid", "==", BOB_UID).get()
-  );
+  await assertSucceeds(bobDb.collection("activity").where("recipientUid", "==", BOB_UID).get());
   await assertFails(bobDb.collection("activity").get());
   await assertFails(aliceDb.collection("activity").doc("evt_1").get());
 
+  // Mark read with server readAt timestamp
   await assertSucceeds(
-    bobDb.collection("activity").doc("evt_1").update({ read: true })
+    bobDb.collection("activity").doc("evt_1").update({
+      read: true,
+      readAt: pastDate(1000),
+    })
   );
-  // Recipient can delete own notification
+
+  // Recipient deletes notification
   await assertSucceeds(bobDb.collection("activity").doc("evt_1").delete());
 });
-
-test("Groups: owner can revoke invite link blocking joins, and rotate to a fresh link", async () => {
-  await seedGroupWithMembers("grp_rev", "OLD123", "SQUAD", [ALICE_UID], {
-    [ALICE_UID]: "Alice",
-  });
-
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-
-  // Owner revokes link atomically
-  const revokeBatch = aliceDb.batch();
-  revokeBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
-    inviteRevoked: true,
-    updatedAt: pastDate(2000),
-  });
-  revokeBatch.delete(aliceDb.collection("invites").doc("OLD123"));
-  await assertSucceeds(revokeBatch.commit());
-
-  // Bob cannot join using revoked invite
-  await assertFails(
-    bobDb.collection("groups").doc("grp_rev").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
-      lastUsedInviteCode: "OLD123",
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Owner rotates to a fresh invite code
-  const rotateBatch = aliceDb.batch();
-  rotateBatch.set(aliceDb.collection("invites").doc("NEW789"), {
-    inviteCode: "NEW789",
-    groupId: "grp_rev",
-    groupName: "Launch Squad",
-    groupType: "SQUAD",
-    maxMembers: 20,
-    ownerId: ALICE_UID,
-    createdAt: pastDate(900),
-  });
-  rotateBatch.update(aliceDb.collection("groups").doc("grp_rev"), {
-    inviteCode: "NEW789",
-    inviteRevoked: false,
-    updatedAt: pastDate(900),
-  });
-  await assertSucceeds(rotateBatch.commit());
-
-  // Now Bob can join using NEW789
-  await assertSucceeds(
-    bobDb.collection("groups").doc("grp_rev").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
-      lastUsedInviteCode: "NEW789",
-      updatedAt: pastDate(500),
-    })
-  );
-});
-
-test("Tasks: silent notifyImmediately=false assignment and assignee deletion of completed task", async () => {
-  await seedGroupWithMembers("grp_sil", "SIL123", "DUO", [ALICE_UID, BOB_UID], {
-    [ALICE_UID]: "Alice",
-    [BOB_UID]: "Bob",
-  });
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = pastDate();
-
-  await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_silent").set({
-      groupId: "grp_sil",
-      groupName: "Study Duo",
-      assignerId: ALICE_UID,
-      assignerName: "Alice",
-      assigneeId: BOB_UID,
-      assigneeName: "Bob",
-      title: "Quiet note review",
-      description: "",
-      importance: "LOW",
-      category: "STUDY",
-      cadence: "ONCE",
-      dueAt: futureDate(7200000),
-      allowRefusal: true,
-      notifyImmediately: false,
-      persistentOverdueEnabled: false,
-      overdueIntervalMinutes: 15,
-      overdueNudgeMessage: "",
-      status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Assignee cannot delete while PENDING
-  await assertFails(bobDb.collection("tasks").doc("task_silent").delete());
-
-  // Assignee completes, then can delete completed task
-  await assertSucceeds(
-    bobDb.collection("tasks").doc("task_silent").update({
-      status: "COMPLETED",
-      completedAt: pastDate(1000),
-      updatedAt: pastDate(1000),
-    })
-  );
-  await assertSucceeds(bobDb.collection("tasks").doc("task_silent").delete());
-});
-
-test("Tasks & Groups: solo team cannot assign tasks, and owner can delete group card", async () => {
-  await seedGroupWithMembers("grp_solo", "SOLO11", "DUO", [ALICE_UID], {
-    [ALICE_UID]: "Alice",
-  });
-
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = pastDate();
-
-  // Solo team cannot assign a task (no other teammate)
-  await assertFails(
-    aliceDb.collection("tasks").doc("task_solo_fail").set({
-      groupId: "grp_solo",
-      groupName: "Study Duo",
-      assignerId: ALICE_UID,
-      assignerName: "Alice",
-      assigneeId: ALICE_UID,
-      assigneeName: "Alice",
-      title: "Solo self task",
-      description: "",
-      importance: "HIGH",
-      category: "PRODUCTIVITY",
-      cadence: "ONCE",
-      dueAt: futureDate(3600000),
-      allowRefusal: true,
-      notifyImmediately: true,
-      persistentOverdueEnabled: false,
-      overdueIntervalMinutes: 15,
-      overdueNudgeMessage: "",
-      status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Non-owner cannot delete group
-  await assertFails(bobDb.collection("groups").doc("grp_solo").delete());
-
-  // Owner can delete group and its invite atomically
-  const delBatch = aliceDb.batch();
-  delBatch.delete(aliceDb.collection("groups").doc("grp_solo"));
-  delBatch.delete(aliceDb.collection("invites").doc("SOLO11"));
-  await assertSucceeds(delBatch.commit());
-});
-
-test("Tasks: assignee can delete PENDING tasks after leaving the team or when team is deleted", async () => {
-  await seedGroupWithMembers("grp_leave", "LVE777", "DUO", [ALICE_UID, BOB_UID], {
-    [ALICE_UID]: "Alice",
-    [BOB_UID]: "Bob",
-  });
-
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = pastDate();
-
-  await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_left_1").set({
-      groupId: "grp_leave",
-      groupName: "Weekend Duo",
-      assignerId: ALICE_UID,
-      assignerName: "Alice",
-      assigneeId: BOB_UID,
-      assigneeName: "Bob",
-      title: "Return library books",
-      description: "",
-      importance: "MEDIUM",
-      category: "ERRANDS",
-      cadence: "ONCE",
-      dueAt: futureDate(7200000),
-      allowRefusal: true,
-      notifyImmediately: true,
-      persistentOverdueEnabled: false,
-      overdueIntervalMinutes: 15,
-      overdueNudgeMessage: "",
-      status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // While still a member, Bob CANNOT delete a PENDING task assigned to him
-  await assertFails(bobDb.collection("tasks").doc("task_left_1").delete());
-
-  // Bob leaves the team
-  await assertSucceeds(
-    bobDb.collection("groups").doc("grp_leave").update({
-      memberUids: [ALICE_UID],
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Now that Bob has left grp_leave, he CAN delete the disabled PENDING task
-  await assertSucceeds(bobDb.collection("tasks").doc("task_left_1").delete());
-});
-
-test("Tasks & Activity: assigner deleting a task atomically notifies assignee with TASK_DELETED", async () => {
-  await seedGroupWithMembers("grp_del_notif", "DEL888", "DUO", [ALICE_UID, BOB_UID], {
-    [ALICE_UID]: "Alice",
-    [BOB_UID]: "Bob",
-  });
-
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = pastDate();
-
-  await assertSucceeds(
-    aliceDb.collection("tasks").doc("task_del_1").set({
-      groupId: "grp_del_notif",
-      groupName: "Study Duo",
-      assignerId: ALICE_UID,
-      assignerName: "Alice",
-      assigneeId: BOB_UID,
-      assigneeName: "Bob",
-      title: "Draft slide deck",
-      description: "",
-      importance: "HIGH",
-      category: "PRODUCTIVITY",
-      cadence: "ONCE",
-      dueAt: futureDate(3600000),
-      allowRefusal: true,
-      notifyImmediately: true,
-      persistentOverdueEnabled: false,
-      overdueIntervalMinutes: 15,
-      overdueNudgeMessage: "",
-      status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Assigner atomically deletes task and sends TASK_DELETED alert to assignee
-  const batch = aliceDb.batch();
-  batch.delete(aliceDb.collection("tasks").doc("task_del_1"));
-  batch.set(aliceDb.collection("activity").doc("evt_del_1"), {
-    recipientUid: BOB_UID,
-    actorUid: ALICE_UID,
-    actorName: "Alice",
-    groupId: "grp_del_notif",
-    groupName: "Study Duo",
-    taskId: "task_del_1",
-    taskTitle: "Draft slide deck",
-    importance: "HIGH",
-    notifyImmediately: true,
-    eventType: "TASK_DELETED",
-    message: 'Alice deleted task "Draft slide deck"',
-    read: false,
-    createdAt: pastDate(500),
-  });
-  await assertSucceeds(batch.commit());
-
-  // Assignee can read and delete the TASK_DELETED alert
-  await assertSucceeds(bobDb.collection("activity").doc("evt_del_1").get());
-  await assertSucceeds(bobDb.collection("activity").doc("evt_del_1").delete());
-});
-
-
-

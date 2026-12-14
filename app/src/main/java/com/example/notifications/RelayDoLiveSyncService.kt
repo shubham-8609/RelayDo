@@ -105,7 +105,7 @@ class RelayDoLiveSyncService : Service() {
                 val tasks = snapshot.toObjects(
                     SharedTask::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
+                ).filter { !it.deleted }
                 OverdueReminderScheduler.syncAssignedTasks(applicationContext, tasks)
                 OverdueReminderScheduler.checkAndFireDueNow(applicationContext)
             }

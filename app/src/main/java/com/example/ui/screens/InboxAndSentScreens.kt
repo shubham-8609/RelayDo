@@ -123,7 +123,7 @@ fun InboxScreen(
             0 -> RelaySkeletonTaskFeed(showCompactHeader = true)
             1 -> ErrorStateBox((tasksState as? UiState.Error)?.message ?: "Failed to load tasks")
             else -> {
-            val allTasks = (tasksState as? UiState.Success)?.data.orEmpty()
+            val allTasks = (tasksState as? UiState.Success)?.data.orEmpty().filter { !it.deleted }
             val activeCount = remember(allTasks, activeGroupIds, groupsLoaded) {
                 allTasks.count { task ->
                     !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
@@ -596,7 +596,7 @@ fun SentScreen(
             0 -> RelaySkeletonTaskFeed(showCompactHeader = true)
             1 -> ErrorStateBox((tasksState as? UiState.Error)?.message ?: "Failed to load sent tasks")
             else -> {
-            val allTasks = (tasksState as? UiState.Success)?.data.orEmpty()
+            val allTasks = (tasksState as? UiState.Success)?.data.orEmpty().filter { !it.deleted }
             val proposalCount = allTasks.count { task ->
                 !TaskAccessPolicy.isTaskFromLeftTeam(task, activeGroupIds, groupsLoaded) &&
                     task.statusEnum() == TaskStatus.RESCHEDULE_PROPOSED
