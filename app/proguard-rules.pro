@@ -1,21 +1,63 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ==============================================================================
+# RelayDo — R8 / ProGuard Rules for Production Release Builds
+# ==============================================================================
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve stack trace line numbers and generic signatures/annotations
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep @androidx.annotation.Keep classes and members intact
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# ------------------------------------------------------------------------------
+# Firebase Firestore Models & CustomClassMapper Serialization
+# ------------------------------------------------------------------------------
+# Firestore uses reflection to map documents to Kotlin data classes and enums.
+-keep class com.example.data.model.** { *; }
+-keepclassmembers class com.example.data.model.** {
+    public *;
+    private *;
+}
+-keepclassmembers enum com.example.data.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# Keep Firestore document mapping annotations
+-keep class com.google.firebase.firestore.DocumentId { *; }
+-keep class com.google.firebase.firestore.ServerTimestamp { *; }
+-keep class com.google.firebase.firestore.IgnoreExtraProperties { *; }
+-keep class com.google.firebase.firestore.PropertyName { *; }
+-keepclassmembers class * {
+    @com.google.firebase.firestore.DocumentId *;
+    @com.google.firebase.firestore.ServerTimestamp *;
+    @com.google.firebase.firestore.PropertyName *;
+}
+
+# ------------------------------------------------------------------------------
+# Jetpack Credential Manager & Google Sign-In
+# ------------------------------------------------------------------------------
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# ------------------------------------------------------------------------------
+# AndroidX WorkManager, Foreground Service & Broadcast Receivers
+# ------------------------------------------------------------------------------
+-keep class com.example.notifications.PendingTaskReminderWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.example.notifications.RelayDoLiveSyncService { *; }
+-keep class com.example.notifications.OverdueNudgeReceiver { *; }
+-keep class com.example.notifications.BackgroundTaskSyncReceiver { *; }
+-keep class com.example.notifications.BootRescheduleReceiver { *; }
+
+# ------------------------------------------------------------------------------
+# Kotlin Coroutines & Compose Runtime Safety
+# ------------------------------------------------------------------------------
+-dontwarn kotlinx.coroutines.debug.**
+-dontwarn org.slf4j.**
+-dontwarn java.lang.invoke.StringConcatFactory
