@@ -66,6 +66,8 @@ firebase emulators:exec --only firestore --project demo-no-project "node --test 
 
 ## Publishing a Public GitHub Release (Release APK + Debug APK)
 
+> **New to Android keystores, GitHub Secrets, or Firebase SHA keys?** Follow the 5-minute click-by-click guide in **[`RELEASE_SETUP_GUIDE.md`](RELEASE_SETUP_GUIDE.md)** — it includes a **1-click GitHub Actions keystore & SHA generator** (`.github/workflows/generate-signing-key.yml`), a **1-click Windows PowerShell script** (`scripts/setup-release-signing.ps1`), and an optional **Debug-only** instant beta publish button.
+
 This repository includes a turnkey GitHub Actions workflow at [`.github/workflows/release.yml`](.github/workflows/release.yml) that automatically builds and attaches:
 1. `RelayDo-<tag>-release.apk` (R8 code-shrunk, resource-shrunk, signed)
 2. `RelayDo-<tag>-debug.apk` (debug-signed, ready for immediate QA)

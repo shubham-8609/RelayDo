@@ -1,0 +1,151 @@
+name: 1-Click Generate Release Keystore & SHA Keys
+
+on:
+  workflow_dispatch:
+    inputs:
+      owner_name:
+        description: 'Your name or brand for the Android certificate (e.g. RelayDo)'
+        required: false
+        default: 'RelayDo'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  generate-signing-kit:
+    name: Generate Upload Keystore, Base64 & Firebase SHA Fingerprints
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Guard against leaking private keys on public repositories
+        shell: bash
+        run: |
+          if [[ "${{ github.event.repository.private }}" != "true" ]]; then
+            {
+              echo "## Stopped for Your Security (Public Repository Detected)"
+              echo ""
+              echo "GitHub Actions artifacts on a **public** repository can be downloaded by anyone on the internet, so this helper will never generate a private signing keystore while the repo is public."
+              echo ""
+              echo "### Pick either safe option (takes 2 minutes):"
+              echo "1. **Browser-only option**: Go to **Settings -> General -> Danger Zone -> Change visibility -> Change to private**, re-run this workflow, download the artifact, paste the 3 GitHub Secrets, delete the artifact, and switch back to **Public**."
+              echo "2. **Windows PC offline option (keep repo public)**: Run \`scripts/setup-release-signing.ps1\` on your Windows PC — your key never leaves your computer and \`KEYSTORE_BASE64\` is copied straight to your clipboard."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Repository is PUBLIC. Temporarily switch it to Private for 2 minutes to use this 1-click helper, OR run scripts/setup-release-signing.ps1 locally on your Windows PC."
+            exit 1
+          fi
+
+      - name: Set up JDK 17 (provides keytool)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Generate upload keystore and extract SHA-1 / SHA-256
+        id: keygen
+        shell: bash
+        env:
+          CERT_CN: ${{ github.event.inputs.owner_name || 'RelayDo' }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/relaydo-signing-kit"
+          mkdir -p "${OUT_DIR}"
+
+          # Generate strong alphanumeric passwords (never echoed to Actions logs)
+          STORE_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)"
+          KEY_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)"
+          echo "::add-mask::${STORE_PASS}"
+          echo "::add-mask::${KEY_PASS}"
+
+          SAFE_CN="$(echo "${CERT_CN}" | tr -dc 'A-Za-z0-9 ._-' | head -c 50)"
+          if [[ -z "${SAFE_CN}" ]]; then SAFE_CN="RelayDo"; fi
+
+          keytool -genkeypair \
+            -keystore "${OUT_DIR}/my-upload-key.jks" \
+            -storetype JKS \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "${STORE_PASS}" \
+            -keypass "${KEY_PASS}" \
+            -dname "CN=${SAFE_CN}, OU=Mobile, O=RelayDo, C=US" >/dev/null 2>&1
+
+          # Single-line Base64 (no line breaks) for GitHub Secret KEYSTORE_BASE64
+          base64 -w 0 "${OUT_DIR}/my-upload-key.jks" > "${OUT_DIR}/KEYSTORE_BASE64.txt"
+
+          # Extract public SHA-1 and SHA-256 fingerprints for Firebase Console
+          CERT_INFO="$(keytool -list -v -keystore "${OUT_DIR}/my-upload-key.jks" -alias upload -storepass "${STORE_PASS}")"
+          SHA1="$(echo "${CERT_INFO}" | grep -E '^\s*SHA1:' | head -n 1 | awk '{print $2}')"
+          SHA256="$(echo "${CERT_INFO}" | grep -E '^\s*SHA256:' | head -n 1 | awk '{print $2}')"
+
+          cat > "${OUT_DIR}/GITHUB_SECRETS_TO_PASTE.txt" <<EOF
+          ======================================================================
+          RELAYDO — GITHUB REPOSITORY SECRETS (KEEP THIS FILE PRIVATE!)
+          ======================================================================
+          Where to paste in GitHub:
+            Your Repo -> Settings -> Secrets and variables -> Actions -> New repository secret
+
+          1) Secret Name: STORE_PASSWORD
+             Secret Value: ${STORE_PASS}
+
+          2) Secret Name: KEY_PASSWORD
+             Secret Value: ${KEY_PASS}
+
+          3) Secret Name: KEYSTORE_BASE64
+             Secret Value: Open KEYSTORE_BASE64.txt, press Ctrl+A then Ctrl+C, and paste everything.
+
+          IMPORTANT BACKUP NOTE:
+          Keep my-upload-key.jks and this file safe in a private folder on your PC
+          (never commit them to GitHub!). Delete the GitHub Actions artifact after
+          downloading it.
+          EOF
+
+          cat > "${OUT_DIR}/FIREBASE_SHA_FINGERPRINTS.txt" <<EOF
+          ======================================================================
+          RELAYDO — FIREBASE CONSOLE FINGERPRINTS (FOR GOOGLE SIGN-IN)
+          ======================================================================
+          Open Firebase Console:
+            https://console.firebase.google.com/project/gen-lang-client-0217980965/settings/general
+
+          Scroll to Your apps -> Android app (com.aistudio.relaydo.k7m2xp) -> Add fingerprint:
+
+          SHA-1:
+          ${SHA1}
+
+          SHA-256:
+          ${SHA256}
+          EOF
+
+          {
+            echo "## RelayDo Release Signing Kit Ready"
+            echo ""
+            echo "### Step 1 — Download Your Private Signing Bundle"
+            echo "Scroll down to **Artifacts** on this page and download **\`relaydo-signing-kit\`** (auto-expires in 24 hours). Save it to a private folder on your Windows PC."
+            echo ""
+            echo "### Step 2 — Add 3 GitHub Repository Secrets"
+            echo "Go to **Settings → Secrets and variables → Actions → New repository secret** and add:"
+            echo "- \`KEYSTORE_BASE64\` — copy all text inside \`KEYSTORE_BASE64.txt\`"
+            echo "- \`STORE_PASSWORD\` — copy from \`GITHUB_SECRETS_TO_PASTE.txt\`"
+            echo "- \`KEY_PASSWORD\` — copy from \`GITHUB_SECRETS_TO_PASTE.txt\`"
+            echo ""
+            echo "### Step 3 — Add These Public Fingerprints in Firebase Console (for Google Sign-In)"
+            echo "Open [Firebase Project Settings](https://console.firebase.google.com/project/gen-lang-client-0217980965/settings/general) → scroll to **\`com.aistudio.relaydo.k7m2xp\`** → click **Add fingerprint** twice:"
+            echo ""
+            echo "| Fingerprint | Value |"
+            echo "| :--- | :--- |"
+            echo "| **SHA-1** | \`${SHA1}\` |"
+            echo "| **SHA-256** | \`${SHA256}\` |"
+            echo ""
+            echo "### Step 4 — Clean Up & Publish"
+            echo "1. Delete the \`relaydo-signing-kit\` artifact on this run page (trash icon) after downloading it."
+            echo "2. Switch your repository to **Public** (Settings → General → Danger Zone) whenever you're ready."
+            echo "3. Open **Actions → Build & Publish RelayDo Release → Run workflow** to publish **\`v1.0.0-beta.1\`**!"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload private signing kit (1-day auto-expiry)
+        uses: actions/upload-artifact@v4
+        with:
+          name: relaydo-signing-kit
+          path: ${{ runner.temp }}/relaydo-signing-kit/*
+          retention-days: 1
