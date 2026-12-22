@@ -1,0 +1,763 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid)
+//   - displayName: string (required, 1..80 chars)
+//   - email: string (required, <= 160 chars, owner-only PII)
+//   - photoUrl: string|null (optional, <= 500 chars)
+//   - fcmToken: string|null (optional, <= 512 chars)
+//   - lastActiveAt, lastCompletedAt: timestamp|null (optional, <= request.time)
+//   - totalTasksSent, totalTasksCompleted, onTimeCompletedCount, totalTasksRefused,
+//     currentStreak, bestStreak, totalResponseTimeMinutes, responseCount: int (optional, >= 0)
+//   - createdAt: timestamp (required, immutable, <= request.time)
+//   - updatedAt: timestamp (required, <= request.time)
+//
+// Collection: groups
+// Document ID: {groupId}
+// Fields:
+//   - name: string (required, 1..60 chars)
+//   - type: string (required, immutable, 'DUO' | 'SQUAD')
+//   - maxMembers: int (required, immutable, 2 for DUO | 20 for SQUAD)
+//   - ownerId: string (required, immutable)
+//   - memberUids: list<string> (required, 1..maxMembers, unique)
+//   - memberNames: map<string, string> (required)
+//   - memberJoinedAt: map<string, timestamp> (optional)
+//   - inviteCode: string (required, 6..12 uppercase alphanumeric)
+//   - inviteRevoked: bool (optional)
+//   - lastUsedInviteCode: string (optional, verified on join)
+//   - accentIndex: int (optional, 0..5)
+//   - totalTasksAssigned, totalTasksCompleted, totalTasksRefused, totalTasksDeleted: int (optional, >= 0)
+//   - lastActivityAt: timestamp|null (optional, <= request.time)
+//   - lastActivitySummary: string|null (optional, <= 160 chars)
+//   - createdAt: timestamp (required, immutable, <= request.time)
+//   - updatedAt: timestamp (required, <= request.time)
+//
+// Collection: invites
+// Document ID: {inviteCode} (6..12 uppercase alphanumeric)
+// Fields:
+//   - inviteCode: string (required, == document ID, immutable)
+//   - groupId, ownerId: string (required, bound to parent group)
+//   - groupName: string (required, 1..60 chars)
+//   - groupType: string (required, 'DUO' | 'SQUAD')
+//   - maxMembers: int (required, 2 for DUO | 20 for SQUAD)
+//   - createdAt: timestamp (required, <= request.time)
+//
+// Collection: tasks
+// Document ID: {taskId}
+// Fields:
+//   - groupId, groupName, assignerId, assignerName: (required, immutable)
+//   - assigneeId, assigneeName: (required, mutable by assigner via edit/reassign)
+//   - title (1..120), description (<= 500), importance, category, cadence, dueAt,
+//     allowRefusal, persistentOverdueEnabled, overdueIntervalMinutes (1..1440),
+//     overdueNudgeMessage (<= 160): (required)
+//   - originalDueAt: timestamp|null (optional, immutable)
+//   - notifyImmediately: bool (optional)
+//   - status: 'PENDING' | 'RESCHEDULE_PROPOSED' | 'REFUSED' | 'COMPLETED' (required)
+//   - firstOpenedAt: timestamp|null (optional, set once by assignee; cleared only on reassign)
+//   - refusedAt, refusalReason, proposedDueAt, proposedReason, lastRescheduleProposedAt,
+//     lastRescheduleResolvedAt, completedAt, completionDeltaMinutes, responseTimeMinutes,
+//     lastNudgeAt, reassignedAt, nudgeCount, rescheduleCount, reassignmentCount
+//   - deleted: bool (optional; once true, document is terminally locked; hard delete disabled)
+//   - deletedAt, deletedByUid, deletedByName
+//   - createdAt: timestamp (required, immutable), updatedAt: timestamp (required)
+//
+// Subcollection: tasks/{taskId}/events/{eventId} (append-only immutable timeline)
+// Fields:
+//   - taskId, groupId, eventType ('CREATED'|'OPENED'|'NUDGED'|'RESCHEDULE_PROPOSED'|
+//     'RESCHEDULE_APPROVED'|'RESCHEDULE_DECLINED'|'REASSIGNED'|'EDITED'|'COMPLETED'|
+//     'REFUSED'|'SOFT_DELETED'), actorUid, actorName, summary (1..240),
+//     note?, previousDueAt?, newDueAt?, targetUid?, targetName?,
+//     participantUids (list, size 2..20), createdAt
+//
+// Collection: activity
+// Document ID: {eventId}
+// Fields:
+//   - recipientUid, actorUid, actorName, groupId, groupName, taskId, taskTitle,
+//     importance?, notifyImmediately?, eventType ('TASK_ASSIGNED'|'TASK_COMPLETED'|
+//     'TASK_REFUSED'|'RESCHEDULE_PROPOSED'|'RESCHEDULE_APPROVED'|'RESCHEDULE_DECLINED'|
+//     'MANUAL_NUDGE'|'TASK_DELETED'|'TASK_REASSIGNED'|'TASK_EDITED'|'GROUP_JOINED'|
+//     'MEMBER_LEFT'), message (1..240), read (bool), readAt?, createdAt
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isNonNegativeInt(value) {
+      return value is int && value >= 0;
+    }
+
+    function isOptionalNonNegativeInt(data, field) {
+      return !(field in data) || isNonNegativeInt(data[field]);
+    }
+
+    function isOptionalValidTimestamp(data, field) {
+      return !(field in data) || data[field] == null || isValidTimestamp(data[field]);
+    }
+
+    function isValidDisplayName(v) {
+      return v is string && v.size() >= 1 && v.size() <= 80;
+    }
+
+    function isValidGroupName(v) {
+      return v is string && v.size() >= 1 && v.size() <= 60;
+    }
+
+    function isValidNote(v) {
+      return v == null || (v is string && v.size() <= 240);
+    }
+
+    function isValidSummary(v) {
+      return v == null || (v is string && v.size() <= 160);
+    }
+
+    // --- Entity Validation Blueprints (used on create & focused update checks) ---
+
+    function isValidUserProfile(data) {
+      return isValidId(data.uid) &&
+             isValidDisplayName(data.displayName) &&
+             data.email is string && data.email.size() <= 160 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+             isOptionalValidTimestamp(data, 'lastActiveAt') &&
+             isOptionalNonNegativeInt(data, 'totalTasksSent') &&
+             isOptionalNonNegativeInt(data, 'totalTasksCompleted') &&
+             isOptionalNonNegativeInt(data, 'onTimeCompletedCount') &&
+             isOptionalNonNegativeInt(data, 'totalTasksRefused') &&
+             isOptionalNonNegativeInt(data, 'currentStreak') &&
+             isOptionalNonNegativeInt(data, 'bestStreak') &&
+             isOptionalValidTimestamp(data, 'lastCompletedAt') &&
+             isOptionalNonNegativeInt(data, 'totalResponseTimeMinutes') &&
+             isOptionalNonNegativeInt(data, 'responseCount') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTaskGroupCreate(data) {
+      return isValidGroupName(data.name) &&
+             data.type in ['DUO', 'SQUAD'] &&
+             data.maxMembers is int &&
+             ((data.type == 'DUO' && data.maxMembers == 2) || (data.type == 'SQUAD' && data.maxMembers == 20)) &&
+             isValidId(data.ownerId) &&
+             data.memberUids is list &&
+             data.memberUids.size() == 1 &&
+             data.memberNames is map &&
+             data.memberNames.size() == 1 &&
+             isValidInviteCode(data.inviteCode) &&
+             (!('inviteRevoked' in data) || data.inviteRevoked == false) &&
+             (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 5)) &&
+             isOptionalNonNegativeInt(data, 'totalTasksAssigned') &&
+             isOptionalNonNegativeInt(data, 'totalTasksCompleted') &&
+             isOptionalNonNegativeInt(data, 'totalTasksRefused') &&
+             isOptionalNonNegativeInt(data, 'totalTasksDeleted') &&
+             isOptionalValidTimestamp(data, 'lastActivityAt') &&
+             (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupInvite(data) {
+      return isValidInviteCode(data.inviteCode) &&
+             isValidId(data.groupId) &&
+             isValidGroupName(data.groupName) &&
+             data.groupType in ['DUO', 'SQUAD'] &&
+             data.maxMembers is int &&
+             ((data.groupType == 'DUO' && data.maxMembers == 2) || (data.groupType == 'SQUAD' && data.maxMembers == 20)) &&
+             isValidId(data.ownerId) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSharedTaskCreate(data) {
+      return isValidId(data.groupId) &&
+             isValidGroupName(data.groupName) &&
+             isValidId(data.assignerId) &&
+             isValidDisplayName(data.assignerName) &&
+             isValidId(data.assigneeId) &&
+             isValidDisplayName(data.assigneeName) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+             data.category in ['PRODUCTIVITY', 'CHORES', 'ERRANDS', 'FITNESS', 'STUDY', 'PERSONAL'] &&
+             data.cadence in ['ONCE', 'DAILY', 'WEEKLY'] &&
+             (!('originalDueAt' in data) || data.originalDueAt == null || data.originalDueAt is timestamp) &&
+             data.dueAt is timestamp &&
+             data.allowRefusal is bool &&
+             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
+             data.persistentOverdueEnabled is bool &&
+             data.overdueIntervalMinutes is int && data.overdueIntervalMinutes >= 1 && data.overdueIntervalMinutes <= 1440 &&
+             data.overdueNudgeMessage is string && data.overdueNudgeMessage.size() <= 160 &&
+             data.status == 'PENDING' &&
+             isOptionalNonNegativeInt(data, 'nudgeCount') &&
+             isOptionalNonNegativeInt(data, 'rescheduleCount') &&
+             isOptionalNonNegativeInt(data, 'reassignmentCount') &&
+             (!('deleted' in data) || data.deleted == false) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTaskTimelineEvent(data) {
+      return isValidId(data.taskId) &&
+             isValidId(data.groupId) &&
+             data.eventType in [
+               'CREATED', 'OPENED', 'NUDGED',
+               'RESCHEDULE_PROPOSED', 'RESCHEDULE_APPROVED', 'RESCHEDULE_DECLINED',
+               'REASSIGNED', 'EDITED', 'COMPLETED', 'REFUSED', 'SOFT_DELETED'
+             ] &&
+             isValidId(data.actorUid) &&
+             isValidDisplayName(data.actorName) &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240 &&
+             (!('note' in data) || isValidNote(data.note)) &&
+             (!('previousDueAt' in data) || data.previousDueAt == null || data.previousDueAt is timestamp) &&
+             (!('newDueAt' in data) || data.newDueAt == null || data.newDueAt is timestamp) &&
+             (!('targetUid' in data) || data.targetUid == null || isValidId(data.targetUid)) &&
+             (!('targetName' in data) || data.targetName == null || isValidDisplayName(data.targetName)) &&
+             data.participantUids is list &&
+             data.participantUids.size() >= 2 &&
+             data.participantUids.size() <= 20 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidParentTaskForEvent(taskId, data) {
+      let parentTask = getAfter(/databases/$(database)/documents/tasks/$(taskId)).data;
+      return (!exists(/databases/$(database)/documents/tasks/$(taskId)) ||
+              get(/databases/$(database)/documents/tasks/$(taskId)).data.get('deleted', false) == false) &&
+             data.groupId == parentTask.groupId &&
+             (request.auth.uid == parentTask.assignerId || request.auth.uid == parentTask.assigneeId) &&
+             (parentTask.assignerId in data.participantUids) &&
+             (parentTask.assigneeId in data.participantUids) &&
+             (data.eventType in ['REASSIGNED', 'EDITED'] ||
+              data.participantUids.hasOnly([parentTask.assignerId, parentTask.assigneeId]));
+    }
+
+    function isValidActivityEvent(data) {
+      return isValidId(data.recipientUid) &&
+             isValidId(data.actorUid) &&
+             isValidDisplayName(data.actorName) &&
+             isValidId(data.groupId) &&
+             isValidGroupName(data.groupName) &&
+             isValidId(data.taskId) &&
+             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
+             (!('importance' in data) || data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT']) &&
+             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
+             data.eventType in [
+               'TASK_ASSIGNED', 'TASK_COMPLETED', 'TASK_REFUSED',
+               'RESCHEDULE_PROPOSED', 'RESCHEDULE_APPROVED', 'RESCHEDULE_DECLINED',
+               'MANUAL_NUDGE', 'TASK_DELETED', 'TASK_REASSIGNED', 'TASK_EDITED',
+               'GROUP_JOINED', 'MEMBER_LEFT'
+             ] &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+             data.read is bool &&
+             isOptionalValidTimestamp(data, 'readAt') &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isActivityParticipant(groupId, uid) {
+      return (existsAfter(/databases/$(database)/documents/groups/$(groupId)) &&
+              uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberUids) ||
+             (exists(/databases/$(database)/documents/groups/$(groupId)) &&
+              uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids);
+    }
+
+    function matchesGroupInviteAfter(groupId, uid, data) {
+      let inv = getAfter(/databases/$(database)/documents/invites/$(data.inviteCode)).data;
+      return inv.inviteCode == data.inviteCode &&
+             inv.groupId == groupId &&
+             inv.ownerId == uid &&
+             inv.groupType == data.type &&
+             inv.maxMembers == data.maxMembers;
+    }
+
+    function matchesParentGroupAfter(inviteCode, uid, data) {
+      let grp = getAfter(/databases/$(database)/documents/groups/$(data.groupId)).data;
+      return grp.ownerId == uid &&
+             grp.inviteCode == inviteCode &&
+             grp.type == data.groupType &&
+             grp.maxMembers == data.maxMembers;
+    }
+
+    function canAssignTaskToMember(groupId, assignerUid, assigneeUid) {
+      let members = get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+      return members.size() >= 2 &&
+             (assignerUid in members) &&
+             (assigneeUid in members);
+    }
+
+    // --- Group Update Branch Helpers (compact expression budget) ---
+    function canUpdateGroup(groupId, uid, prev, data, changed) {
+      return isValidTimestamp(data.updatedAt) &&
+             (
+               // Action 1: Owner updates group name or accent
+               (
+                 uid == prev.ownerId &&
+                 changed.hasOnly(['name', 'accentIndex', 'updatedAt']) &&
+                 isValidGroupName(data.name) &&
+                 (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 5))
+               ) ||
+               // Action 2: Authenticated user joins via active, non-revoked inviteCode within capacity
+               (
+                 !(uid in prev.memberUids) &&
+                 (uid in data.memberUids) &&
+                 (!('inviteRevoked' in prev) || prev.inviteRevoked == false) &&
+                 data.lastUsedInviteCode == prev.inviteCode &&
+                 data.memberUids.size() == prev.memberUids.size() + 1 &&
+                 data.memberUids.size() <= prev.maxMembers &&
+                 data.memberUids.hasAll(prev.memberUids) &&
+                 data.memberNames.keys().hasAll(prev.memberNames.keys()) &&
+                 data.memberNames.diff(prev.memberNames).affectedKeys().hasOnly([uid]) &&
+                 isValidDisplayName(data.memberNames[uid]) &&
+                 (!changed.hasAny(['memberJoinedAt']) ||
+                  (data.memberJoinedAt is map &&
+                   data.memberJoinedAt.diff(prev.get('memberJoinedAt', {})).affectedKeys().hasOnly([uid]) &&
+                   isValidTimestamp(data.memberJoinedAt[uid]))) &&
+                 isOptionalValidTimestamp(data, 'lastActivityAt') &&
+                 (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary)) &&
+                 changed.hasOnly([
+                   'memberUids', 'memberNames', 'memberJoinedAt', 'lastUsedInviteCode',
+                   'lastActivityAt', 'lastActivitySummary', 'updatedAt'
+                 ]) &&
+                 exists(/databases/$(database)/documents/invites/$(prev.inviteCode))
+               ) ||
+               // Action 3: Non-owner member leaves the group
+               (
+                 (uid in prev.memberUids) &&
+                 uid != prev.ownerId &&
+                 !(uid in data.memberUids) &&
+                 data.memberUids.size() == prev.memberUids.size() - 1 &&
+                 prev.memberUids.hasAll(data.memberUids) &&
+                 data.memberUids.toSet().size() == data.memberUids.size() &&
+                 isOptionalValidTimestamp(data, 'lastActivityAt') &&
+                 (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary)) &&
+                 changed.hasOnly(['memberUids', 'lastActivityAt', 'lastActivitySummary', 'updatedAt'])
+               ) ||
+               // Action 3b: Owner removes another member from the group (preserves memberNames history)
+               (
+                 uid == prev.ownerId &&
+                 changed.hasOnly(['memberUids', 'lastActivityAt', 'lastActivitySummary', 'updatedAt']) &&
+                 (uid in prev.memberUids) &&
+                 ('memberUids' in data) &&
+                 data.memberUids is list &&
+                 data.memberUids.size() >= 1 &&
+                 data.memberUids.size() == prev.memberUids.size() - 1 &&
+                 (prev.ownerId in data.memberUids) &&
+                 prev.memberUids.hasAll(data.memberUids) &&
+                 data.memberUids.toSet().size() == data.memberUids.size() &&
+                 isOptionalValidTimestamp(data, 'lastActivityAt') &&
+                 (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary))
+               ) ||
+               // Action 4: Owner revokes active invite link
+               (
+                 uid == prev.ownerId &&
+                 data.inviteRevoked == true &&
+                 changed.hasOnly(['inviteRevoked', 'updatedAt'])
+               ) ||
+               // Action 5: Owner rotates to a fresh invite link
+               (
+                 uid == prev.ownerId &&
+                 data.inviteRevoked == false &&
+                 isValidInviteCode(data.inviteCode) &&
+                 changed.hasOnly(['inviteCode', 'inviteRevoked', 'updatedAt']) &&
+                 existsAfter(/databases/$(database)/documents/invites/$(data.inviteCode)) &&
+                 matchesGroupInviteAfter(groupId, uid, data)
+               ) ||
+               // Action 6: Active member updates team task telemetry & live pulse
+               (
+                 (uid in prev.memberUids) &&
+                 changed.hasOnly([
+                   'totalTasksAssigned', 'totalTasksCompleted', 'totalTasksRefused', 'totalTasksDeleted',
+                   'lastActivityAt', 'lastActivitySummary', 'updatedAt'
+                 ]) &&
+                 isOptionalNonNegativeInt(data, 'totalTasksAssigned') &&
+                 isOptionalNonNegativeInt(data, 'totalTasksCompleted') &&
+                 isOptionalNonNegativeInt(data, 'totalTasksRefused') &&
+                 isOptionalNonNegativeInt(data, 'totalTasksDeleted') &&
+                 isOptionalValidTimestamp(data, 'lastActivityAt') &&
+                 (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary))
+               )
+             );
+    }
+
+    // --- Task Update Branch Helpers (cheap discriminators first to minimize expression budget) ---
+    function canAssigneeUpdateTask(uid, prev, data, changed) {
+      return uid == prev.assigneeId &&
+             prev.status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+             (
+               // Action 0: Silently record firstOpenedAt once
+               (
+                 data.status == prev.status &&
+                 (!('firstOpenedAt' in prev) || prev.firstOpenedAt == null) &&
+                 ('firstOpenedAt' in data) &&
+                 isValidTimestamp(data.firstOpenedAt) &&
+                 changed.hasOnly(['firstOpenedAt', 'updatedAt'])
+               ) ||
+               // Action 1: Mark task COMPLETED with server timestamp & metrics
+               (
+                 data.status == 'COMPLETED' &&
+                 ('completedAt' in data) &&
+                 isValidTimestamp(data.completedAt) &&
+                 (!('completionDeltaMinutes' in data) || data.completionDeltaMinutes == null ||
+                  (data.completionDeltaMinutes is int && data.completionDeltaMinutes >= -525600 && data.completionDeltaMinutes <= 525600)) &&
+                 (!('responseTimeMinutes' in data) || data.responseTimeMinutes == null ||
+                  (data.responseTimeMinutes is int && data.responseTimeMinutes >= 0 && data.responseTimeMinutes <= 525600)) &&
+                 changed.hasOnly(['status', 'completedAt', 'completionDeltaMinutes', 'responseTimeMinutes', 'updatedAt'])
+               ) ||
+               // Action 2: Refuse task (only if allowRefusal == true)
+               (
+                 data.status == 'REFUSED' &&
+                 prev.allowRefusal == true &&
+                 isOptionalValidTimestamp(data, 'refusedAt') &&
+                 (!('refusalReason' in data) || isValidNote(data.refusalReason)) &&
+                 (!('responseTimeMinutes' in data) || data.responseTimeMinutes == null ||
+                  (data.responseTimeMinutes is int && data.responseTimeMinutes >= 0 && data.responseTimeMinutes <= 525600)) &&
+                 changed.hasOnly(['status', 'refusedAt', 'refusalReason', 'responseTimeMinutes', 'updatedAt'])
+               ) ||
+               // Action 3: Suggest new due time (only if allowRefusal == true)
+               (
+                 data.status == 'RESCHEDULE_PROPOSED' &&
+                 prev.allowRefusal == true &&
+                 ('proposedDueAt' in data) &&
+                 data.proposedDueAt is timestamp &&
+                 (!('proposedReason' in data) || isValidNote(data.proposedReason)) &&
+                 isOptionalValidTimestamp(data, 'lastRescheduleProposedAt') &&
+                 isOptionalNonNegativeInt(data, 'rescheduleCount') &&
+                 (!('responseTimeMinutes' in data) || data.responseTimeMinutes == null ||
+                  (data.responseTimeMinutes is int && data.responseTimeMinutes >= 0 && data.responseTimeMinutes <= 525600)) &&
+                 changed.hasOnly([
+                   'status', 'proposedDueAt', 'proposedReason',
+                   'lastRescheduleProposedAt', 'rescheduleCount', 'responseTimeMinutes', 'updatedAt'
+                 ])
+               )
+             );
+    }
+
+    function canAssignerUpdateTask(uid, prev, data, changed) {
+      return uid == prev.assignerId &&
+             (
+               // Action 4: Approve or decline a reschedule proposal
+               (
+                 prev.status == 'RESCHEDULE_PROPOSED' &&
+                 data.status == 'PENDING' &&
+                 ('lastRescheduleResolvedAt' in data || !('proposedDueAt' in data) || data.proposedDueAt == null) &&
+                 data.dueAt is timestamp &&
+                 (!('proposedDueAt' in data) || data.proposedDueAt == null) &&
+                 (!('proposedReason' in data) || data.proposedReason == null) &&
+                 isOptionalValidTimestamp(data, 'lastRescheduleResolvedAt') &&
+                 changed.hasOnly(['status', 'dueAt', 'proposedDueAt', 'proposedReason', 'lastRescheduleResolvedAt', 'updatedAt'])
+               ) ||
+               // Action 5: Send an immediate manual overdue nudge
+               (
+                 prev.status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
+                 data.status == prev.status &&
+                 ('lastNudgeAt' in data) &&
+                 isValidTimestamp(data.lastNudgeAt) &&
+                 isOptionalNonNegativeInt(data, 'nudgeCount') &&
+                 changed.hasOnly(['lastNudgeAt', 'nudgeCount', 'updatedAt'])
+               ) ||
+               // Action 6: Edit or reassign a non-completed task
+               (
+                 prev.status != 'COMPLETED' &&
+                 data.status == 'PENDING' &&
+                 data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+                 data.description is string && data.description.size() <= 500 &&
+                 data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+                 data.category in ['PRODUCTIVITY', 'CHORES', 'ERRANDS', 'FITNESS', 'STUDY', 'PERSONAL'] &&
+                 data.cadence in ['ONCE', 'DAILY', 'WEEKLY'] &&
+                 data.dueAt is timestamp &&
+                 data.allowRefusal is bool &&
+                 (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
+                 data.persistentOverdueEnabled is bool &&
+                 data.overdueIntervalMinutes is int && data.overdueIntervalMinutes >= 1 && data.overdueIntervalMinutes <= 1440 &&
+                 data.overdueNudgeMessage is string && data.overdueNudgeMessage.size() <= 160 &&
+                 isValidId(data.assigneeId) &&
+                 isValidDisplayName(data.assigneeName) &&
+                 data.assigneeId != uid &&
+                 (!changed.hasAny(['firstOpenedAt']) ||
+                  (data.get('firstOpenedAt', null) == null &&
+                   (data.assigneeId != prev.assigneeId || (prev.status == 'REFUSED' && changed.hasAny(['reassignedAt']))))) &&
+                 (!changed.hasAny(['refusalReason']) || data.get('refusalReason', null) == null) &&
+                 (!changed.hasAny(['refusedAt']) || data.get('refusedAt', null) == null) &&
+                 (!changed.hasAny(['proposedDueAt']) || data.get('proposedDueAt', null) == null) &&
+                 (!changed.hasAny(['proposedReason']) || data.get('proposedReason', null) == null) &&
+                 (!changed.hasAny(['reassignedAt']) ||
+                  (('reassignedAt' in data) && isValidTimestamp(data.reassignedAt) &&
+                   (data.assigneeId != prev.assigneeId || prev.status == 'REFUSED'))) &&
+                 isOptionalValidTimestamp(data, 'reassignedAt') &&
+                 (!changed.hasAny(['reassignmentCount']) ||
+                  (isNonNegativeInt(data.reassignmentCount) && data.reassignmentCount >= prev.get('reassignmentCount', 0))) &&
+                 isOptionalNonNegativeInt(data, 'reassignmentCount') &&
+                 changed.hasOnly([
+                   'title', 'description', 'importance', 'category', 'cadence',
+                   'dueAt', 'allowRefusal', 'notifyImmediately', 'persistentOverdueEnabled',
+                   'overdueIntervalMinutes', 'overdueNudgeMessage',
+                   'assigneeId', 'assigneeName', 'status', 'firstOpenedAt',
+                   'refusalReason', 'refusedAt', 'proposedDueAt', 'proposedReason',
+                   'reassignedAt', 'reassignmentCount', 'updatedAt'
+                 ]) &&
+                 exists(/databases/$(database)/documents/groups/$(prev.groupId)) &&
+                 canAssignTaskToMember(prev.groupId, uid, data.assigneeId)
+               )
+             );
+    }
+
+    function canSoftDeleteTask(uid, prev, data, changed) {
+      return ('deleted' in data) &&
+             data.deleted == true &&
+             ('deletedAt' in data) &&
+             isValidTimestamp(data.deletedAt) &&
+             data.deletedByUid == uid &&
+             isValidDisplayName(data.deletedByName) &&
+             changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'deletedByName', 'updatedAt']) &&
+             (
+               prev.assignerId == uid ||
+               (
+                 prev.assigneeId == uid &&
+                 (
+                   prev.status in ['COMPLETED', 'REFUSED'] ||
+                   !existsAfter(/databases/$(database)/documents/groups/$(prev.groupId)) ||
+                   !(uid in getAfter(/databases/$(database)/documents/groups/$(prev.groupId)).data.memberUids)
+                 )
+               )
+             );
+    }
+
+    function canUpdateTask() {
+      let uid = request.auth.uid;
+      let prev = resource.data;
+      let data = request.resource.data;
+      let changed = data.diff(prev).affectedKeys();
+      return (!('deleted' in prev) || prev.deleted == false) &&
+             isValidTimestamp(data.updatedAt) &&
+             (
+               canSoftDeleteTask(uid, prev, data, changed) ||
+               canAssigneeUpdateTask(uid, prev, data, changed) ||
+               canAssignerUpdateTask(uid, prev, data, changed)
+             );
+    }
+
+    // --- 1. /users/{userId} (Owner-Isolated PII & Personal Analytics) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly([
+                         'uid', 'displayName', 'email', 'photoUrl', 'fcmToken', 'lastActiveAt',
+                         'totalTasksSent', 'totalTasksCompleted', 'onTimeCompletedCount',
+                         'totalTasksRefused', 'currentStreak', 'bestStreak', 'lastCompletedAt',
+                         'totalResponseTimeMinutes', 'responseCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'displayName', 'email', 'photoUrl', 'fcmToken', 'lastActiveAt',
+                         'totalTasksSent', 'totalTasksCompleted', 'onTimeCompletedCount',
+                         'totalTasksRefused', 'currentStreak', 'bestStreak', 'lastCompletedAt',
+                         'totalResponseTimeMinutes', 'responseCount', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(request.resource.data);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. /groups/{groupId} (Duo & Squad Teams with Join Dates & Live Activity Pulse) ---
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && (request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.memberUids == [request.auth.uid] &&
+                       request.resource.data.memberNames.keys().hasOnly([request.auth.uid]) &&
+                       isValidDisplayName(request.resource.data.memberNames[request.auth.uid]) &&
+                       (!('memberJoinedAt' in request.resource.data) ||
+                        (request.resource.data.memberJoinedAt is map &&
+                         request.resource.data.memberJoinedAt.keys().hasOnly([request.auth.uid]) &&
+                         isValidTimestamp(request.resource.data.memberJoinedAt[request.auth.uid]))) &&
+                       request.resource.data.keys().hasAll(['name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames', 'inviteCode', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.keys().hasOnly([
+                         'name', 'type', 'maxMembers', 'ownerId', 'memberUids', 'memberNames',
+                         'memberJoinedAt', 'inviteCode', 'inviteRevoked', 'accentIndex',
+                         'totalTasksAssigned', 'totalTasksCompleted', 'totalTasksRefused', 'totalTasksDeleted',
+                         'lastActivityAt', 'lastActivitySummary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTaskGroupCreate(request.resource.data) &&
+                       existsAfter(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)) &&
+                       matchesGroupInviteAfter(groupId, request.auth.uid, request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       canUpdateGroup(
+                         groupId,
+                         request.auth.uid,
+                         resource.data,
+                         request.resource.data,
+                         request.resource.data.diff(resource.data).affectedKeys()
+                       );
+
+      allow delete: if isSignedIn() && isValidId(groupId) && request.auth.uid == resource.data.ownerId;
+    }
+
+    // --- 3. /invites/{inviteCode} (Direct Invite Code Lookup) ---
+    match /invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       request.resource.data.inviteCode == inviteCode &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.keys().hasAll(['inviteCode', 'groupId', 'groupName', 'groupType', 'maxMembers', 'ownerId', 'createdAt']) &&
+                       request.resource.data.keys().hasOnly(['inviteCode', 'groupId', 'groupName', 'groupType', 'maxMembers', 'ownerId', 'createdAt']) &&
+                       isValidGroupInvite(request.resource.data) &&
+                       existsAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)) &&
+                       matchesParentGroupAfter(inviteCode, request.auth.uid, request.resource.data);
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) && resource.data.ownerId == request.auth.uid;
+    }
+
+    // --- 4. /tasks/{taskId} (Single-Assignee Shared Tasks + Soft-Delete Archival) ---
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) &&
+                    (request.auth.uid == resource.data.assigneeId || request.auth.uid == resource.data.assignerId);
+
+      allow list: if isSignedIn() &&
+                     (request.auth.uid == resource.data.assigneeId || request.auth.uid == resource.data.assignerId);
+
+      allow create: if isSignedIn() &&
+                       isValidId(taskId) &&
+                       request.resource.data.assignerId == request.auth.uid &&
+                       request.resource.data.assigneeId != request.auth.uid &&
+                       request.resource.data.keys().hasAll([
+                         'groupId', 'groupName', 'assignerId', 'assignerName',
+                         'assigneeId', 'assigneeName', 'title', 'description',
+                         'importance', 'category', 'cadence', 'dueAt',
+                         'allowRefusal', 'persistentOverdueEnabled',
+                         'overdueIntervalMinutes', 'overdueNudgeMessage',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       request.resource.data.keys().hasOnly([
+                         'groupId', 'groupName', 'assignerId', 'assignerName',
+                         'assigneeId', 'assigneeName', 'title', 'description',
+                         'importance', 'category', 'cadence', 'originalDueAt', 'dueAt',
+                         'allowRefusal', 'notifyImmediately', 'persistentOverdueEnabled',
+                         'overdueIntervalMinutes', 'overdueNudgeMessage',
+                         'status', 'nudgeCount', 'rescheduleCount', 'reassignmentCount',
+                         'deleted', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSharedTaskCreate(request.resource.data) &&
+                       exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId)) &&
+                       canAssignTaskToMember(
+                         request.resource.data.groupId,
+                         request.auth.uid,
+                         request.resource.data.assigneeId
+                       );
+
+      allow update: if isSignedIn() && isValidId(taskId) && canUpdateTask();
+
+      // Soft-delete preserves full audit history; hard deletion from clients is disabled.
+      allow delete: if false;
+
+      // --- 4b. /tasks/{taskId}/events/{eventId} (Immutable Per-Task Chronological Timeline) ---
+      match /events/{eventId} {
+        allow get: if isSignedIn() && isValidId(taskId) && isValidId(eventId) &&
+                      (request.auth.uid in resource.data.participantUids);
+
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(taskId) &&
+                         isValidId(eventId) &&
+                         request.resource.data.taskId == taskId &&
+                         request.resource.data.actorUid == request.auth.uid &&
+                         (request.auth.uid in request.resource.data.participantUids) &&
+                         request.resource.data.keys().hasAll([
+                           'taskId', 'groupId', 'eventType', 'actorUid', 'actorName',
+                           'summary', 'participantUids', 'createdAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'taskId', 'groupId', 'eventType', 'actorUid', 'actorName',
+                           'summary', 'note', 'previousDueAt', 'newDueAt',
+                           'targetUid', 'targetName', 'participantUids', 'createdAt'
+                         ]) &&
+                         isValidTaskTimelineEvent(request.resource.data) &&
+                         existsAfter(/databases/$(database)/documents/tasks/$(taskId)) &&
+                         isValidParentTaskForEvent(taskId, request.resource.data);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- 5. /activity/{eventId} (Real-Time Alerts & Team Membership Feed) ---
+    match /activity/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && resource.data.recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       request.resource.data.actorUid == request.auth.uid &&
+                       request.resource.data.read == false &&
+                       request.resource.data.keys().hasAll([
+                         'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
+                         'taskId', 'taskTitle', 'eventType', 'message', 'read', 'createdAt'
+                       ]) &&
+                       request.resource.data.keys().hasOnly([
+                         'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
+                         'taskId', 'taskTitle', 'importance', 'notifyImmediately',
+                         'eventType', 'message', 'read', 'createdAt'
+                       ]) &&
+                       isValidActivityEvent(request.resource.data) &&
+                       isActivityParticipant(request.resource.data.groupId, request.auth.uid) &&
+                       isActivityParticipant(request.resource.data.groupId, request.resource.data.recipientUid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       resource.data.recipientUid == request.auth.uid &&
+                       resource.data.read == false &&
+                       request.resource.data.read == true &&
+                       isOptionalValidTimestamp(request.resource.data, 'readAt') &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']) &&
+                       isValidActivityEvent(request.resource.data);
+
+      allow delete: if isSignedIn() && isValidId(eventId) && resource.data.recipientUid == request.auth.uid;
+    }
+  }
+}

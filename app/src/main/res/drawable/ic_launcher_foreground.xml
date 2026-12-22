@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Adaptive icon foreground artwork sized inside the 66dp central safe zone -->
+    <path
+        android:fillColor="#3DFFFFFF"
+        android:pathData="M31,37 L69,37 C72.3,37 75,39.7 75,43 L75,65 C75,68.3 72.3,71 69,71 L39,71 C35.7,71 33,68.3 33,65 Z" />
+    <!-- Primary relay baton + forward check glyph -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M50.5,31 L74.5,45 C77.2,46.6 77.2,50.5 74.5,52.1 L50.5,66.1 C47.8,67.7 44.5,65.7 44.5,62.6 L44.5,55.2 L33.5,61.6 C31.5,62.8 29,61.3 29,59 L29,38.1 C29,35.8 31.5,34.3 33.5,35.5 L44.5,41.9 L44.5,34.5 C44.5,31.4 47.8,29.4 50.5,31 Z" />
+    <!-- Crisp completion dot accent -->
+    <path
+        android:fillColor="#FFB7F7D8"
+        android:pathData="M71.5,66 A6.5,6.5 0 1,0 71.5,79 A6.5,6.5 0 1,0 71.5,66 Z" />
+</vector>
