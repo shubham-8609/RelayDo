@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +139,7 @@ fun SwipeToDeleteContainer(
     }
     val appearance = LocalAppAppearance.current
     val scope = rememberCoroutineScope()
+    val latestOnDelete by rememberUpdatedState(onDelete)
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val offsetX = remember { Animatable(0f) }
     var cardWidthPx by remember { mutableFloatStateOf(1f) }
@@ -147,7 +149,7 @@ fun SwipeToDeleteContainer(
         modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { cardWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(onDelete) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startX = down.position.x
@@ -165,11 +167,12 @@ fun SwipeToDeleteContainer(
                                 val current = offsetX.value
                                 scope.launch {
                                     if (abs(current) >= cardWidthPx * 0.36f) {
+                                        // Snap card back smoothly so it is never stuck invisible if deletion cancels/fails
                                         offsetX.animateTo(
-                                            targetValue = -cardWidthPx * 1.08f,
-                                            animationSpec = tween(180)
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
                                         )
-                                        onDelete()
+                                        latestOnDelete()
                                     } else {
                                         offsetX.animateTo(
                                             targetValue = 0f,
@@ -388,7 +391,7 @@ fun ExpressiveTaskCard(
                         IconButton(
                             onClick = onDelete,
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .testTag("quick_delete_task_${task.id}")
                         ) {
                             Icon(
@@ -453,12 +456,11 @@ fun ExpressiveTaskCard(
                     )
                     if (task.description.isNotBlank()) {
                         Spacer(modifier = Modifier.height(1.dp))
-                        Text(
+                        ExpandableDescriptionText(
                             text = task.description,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            collapsedMaxLines = 2
                         )
                     }
                     Spacer(modifier = Modifier.height(3.dp))

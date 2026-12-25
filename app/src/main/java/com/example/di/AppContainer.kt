@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.firebase.RelayDoRepository
+import com.example.data.logging.RelayDiagnostics
 import com.example.data.network.AndroidConnectivityChecker
 import com.example.domain.coroutines.DefaultRelayDispatchers
 import com.example.domain.coroutines.RelayDispatchers
@@ -38,7 +39,9 @@ class AppContainer(appContext: Context) {
         CoroutineScope(
             SupervisorJob() +
                 dispatchers.io +
-                CoroutineExceptionHandler { _, _ -> }
+                CoroutineExceptionHandler { _, t ->
+                    RelayDiagnostics.recordError("AppContainer", "Unhandled background error", t)
+                }
         )
     }
 

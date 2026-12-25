@@ -16,10 +16,13 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.RelayDoApplication
 import com.example.domain.model.ActivityEvent
 import com.example.domain.model.ActivityEventType
 import com.example.domain.model.TaskImportance
+import com.example.ui.theme.ThemePreferencesStore
 import org.json.JSONArray
+import java.util.Calendar
 
 object RelayDoNotificationManager {
     const val CHANNEL_URGENT = "relaydo_urgent_priority"
@@ -266,8 +269,19 @@ object RelayDoNotificationManager {
             .apply()
     }
 
+    fun isQuietHoursActive(context: Context): Boolean {
+        val appearance = (context.applicationContext as? RelayDoApplication)
+            ?.appContainer
+            ?.themePreferencesStore
+            ?.state
+            ?.value
+            ?: ThemePreferencesStore(context.applicationContext).state.value
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return appearance.isWithinQuietHours(hour)
+    }
+
     fun dispatchActivityEvent(context: Context, event: ActivityEvent): Boolean {
-        if (event.id.isBlank() || hasSeenId(context, event.id)) return false
+        if (event.id.isBlank()) return false
 
         if (!event.notifyImmediately) {
             markSeenIds(context, listOf(event.id))
@@ -278,8 +292,18 @@ object RelayDoNotificationManager {
             return false
         }
 
-        val type = event.typeEnum()
         val importance = event.importanceEnum()
+        if (importance != TaskImportance.URGENT && isQuietHoursActive(context)) {
+            markSeenIds(context, listOf(event.id))
+            return false
+        }
+
+        // Atomic check-and-mark eliminates duplicate/triple posts across concurrent dispatchers
+        if (!markEventAsSeenIfNew(context, event.id)) {
+            return false
+        }
+
+        val type = event.typeEnum()
         val isHighImpact = importance == TaskImportance.URGENT || importance == TaskImportance.HIGH
 
         val channel = when {
@@ -329,7 +353,12 @@ object RelayDoNotificationManager {
             ActivityEventType.TASK_DELETED -> "ACTIVITY"
         }
 
-        val posted = postNotification(
+        val includeActions = !type.isGroupScoped() &&
+            (type == ActivityEventType.TASK_ASSIGNED ||
+                type == ActivityEventType.TASK_REASSIGNED ||
+                type == ActivityEventType.MANUAL_NUDGE)
+
+        return postNotification(
             context = context,
             channelId = channel,
             notificationId = 10_000 + (event.id.hashCode() and 0x7FFF),
@@ -338,12 +367,9 @@ object RelayDoNotificationManager {
             importance = importance,
             ongoing = false,
             taskId = if (type.isGroupScoped()) null else event.taskId.takeIf { it.isNotBlank() },
-            targetTab = targetTab
+            targetTab = targetTab,
+            includeTaskActions = includeActions
         )
-        if (posted) {
-            markSeenIds(context, listOf(event.id))
-        }
-        return posted
     }
 
     fun postNotification(
@@ -355,7 +381,8 @@ object RelayDoNotificationManager {
         importance: TaskImportance = TaskImportance.MEDIUM,
         ongoing: Boolean = false,
         taskId: String? = null,
-        targetTab: String? = null
+        targetTab: String? = null,
+        includeTaskActions: Boolean = false
     ): Boolean {
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return false
@@ -399,6 +426,34 @@ object RelayDoNotificationManager {
                     NotificationCompat.PRIORITY_HIGH
                 }
             )
+
+        if (includeTaskActions && !taskId.isNullOrBlank()) {
+            val doneIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_MARK_DONE
+                putExtra(NotificationActionReceiver.EXTRA_TASK_ID, taskId)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val donePending = PendingIntent.getBroadcast(
+                context,
+                notificationId * 3 + 1,
+                doneIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(R.drawable.ic_notif_medium, "Mark Done", donePending)
+
+            val snoozeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_SNOOZE_15M
+                putExtra(NotificationActionReceiver.EXTRA_TASK_ID, taskId)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val snoozePending = PendingIntent.getBroadcast(
+                context,
+                notificationId * 3 + 2,
+                snoozeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(R.drawable.ic_notif_low, "Snooze 15m", snoozePending)
+        }
 
         return try {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())

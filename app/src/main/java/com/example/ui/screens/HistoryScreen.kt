@@ -125,10 +125,14 @@ fun HistoryScreen(
         }
     }
 
-    val totalCount = sortedHistory.size
-    val completedCount = sortedHistory.count { it.statusEnum() == TaskStatus.COMPLETED }
-    val refusedCount = sortedHistory.count { it.statusEnum() == TaskStatus.REFUSED }
-    val deletedCount = sortedHistory.count { it.deleted }
+    val totalCount = remember(sortedHistory) { sortedHistory.size }
+    val completedCount = remember(sortedHistory) {
+        sortedHistory.count { !it.deleted && it.statusEnum() == TaskStatus.COMPLETED }
+    }
+    val refusedCount = remember(sortedHistory) {
+        sortedHistory.count { !it.deleted && it.statusEnum() == TaskStatus.REFUSED }
+    }
+    val deletedCount = remember(sortedHistory) { sortedHistory.count { it.deleted } }
 
     RelayPredictiveBackContainer(onBack = onBack) {
     Scaffold(
@@ -272,7 +276,7 @@ fun HistoryScreen(
                         val rows = filtered.chunked(adaptive.gridColumns)
                         items(
                             items = rows,
-                            key = { row -> row.joinToString("_") { it.id } },
+                            key = { row -> row.joinToString("|") { it.id } },
                             contentType = { "history_grid_row" }
                         ) { row ->
                             Row(
@@ -345,10 +349,9 @@ private fun HistoryEntryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val appearance = LocalAppAppearance.current
     val status = task.statusEnum()
-    val assignedByLabel = if (task.assignerId == currentUserId) "${task.assignerName} (You)" else task.assignerName
-    val assignedToLabel = if (task.assigneeId == currentUserId) "${task.assigneeName} (You)" else task.assigneeName
+    val assignedByLabel = if (task.assignerId == currentUserId) "You" else task.assignerName
+    val assignedToLabel = if (task.assigneeId == currentUserId) "You" else task.assigneeName
     val successColor = relaySuccessColor()
     val warningColor = relayWarningColor()
 
@@ -356,7 +359,7 @@ private fun HistoryEntryCard(
         TaskStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, "Completed", successColor)
         TaskStatus.REFUSED -> Triple(Icons.Outlined.DoNotDisturbOn, "Refused", MaterialTheme.colorScheme.error)
         TaskStatus.RESCHEDULE_PROPOSED -> Triple(Icons.Outlined.EventRepeat, "Reschedule Requested", warningColor)
-        TaskStatus.PENDING -> Triple(Icons.Outlined.Schedule, "Active • Not Refused", MaterialTheme.colorScheme.primary)
+        TaskStatus.PENDING -> Triple(Icons.Outlined.Schedule, "Active", MaterialTheme.colorScheme.primary)
     }
 
     RelaySolidCard(

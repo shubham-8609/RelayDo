@@ -56,6 +56,7 @@ class PendingTaskReminderWorker(
 
             val snap = db.collection("tasks")
                 .whereEqualTo("assigneeId", uid)
+                .limit(250)
                 .get()
                 .await()
             val allAssigned = snap.documents.mapNotNull { doc ->
@@ -109,7 +110,7 @@ class PendingTaskReminderWorker(
             topImportance = cached.topImportance
         }
 
-        if (count > 0) {
+        if (count > 0 && (topImportance == TaskImportance.URGENT || !RelayDoNotificationManager.isQuietHoursActive(applicationContext))) {
             val hours = prefs.workManagerIntervalHours
             val title = if (count == 1) {
                 "Reminder: \"$topTitle\" is still waiting"
@@ -130,7 +131,8 @@ class PendingTaskReminderWorker(
                 importance = topImportance,
                 ongoing = false,
                 taskId = topTaskId,
-                targetTab = "INBOX"
+                targetTab = "INBOX",
+                includeTaskActions = topTaskId != null
             )
         }
 

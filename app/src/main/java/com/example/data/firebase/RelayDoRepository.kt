@@ -79,6 +79,17 @@ class RelayDoRepository(
             }
         }
 
+    private suspend fun generateUniqueInviteCode(): String {
+        repeat(5) {
+            val candidate = generateInviteCode()
+            val exists = runCatching {
+                db.collection("invites").document(candidate).get().await().exists()
+            }.getOrDefault(false)
+            if (!exists) return candidate
+        }
+        return generateInviteCode()
+    }
+
     private fun buildTimelineEventPayload(
         taskId: String,
         groupId: String,
@@ -182,14 +193,14 @@ class RelayDoRepository(
         actorName: String,
         onlyOwnedByActor: Boolean
     ) {
-        val refs = LinkedHashMap<String, DocumentReference>()
+        val refs = LinkedHashMap<String, Pair<DocumentReference, SharedTask>>()
         val assignedToActor = runCatching {
             db.collection("tasks").whereEqualTo("assigneeId", uid).get().await()
         }.getOrNull()
         assignedToActor?.documents?.forEach { doc ->
             val task = doc.toObject(SharedTask::class.java)
             if (task != null && !task.deleted && task.groupId == groupId && (!onlyOwnedByActor || task.assignerId == uid)) {
-                refs[doc.id] = doc.reference
+                refs[doc.id] = doc.reference to task.copy(id = doc.id)
             }
         }
         val assignedByActor = runCatching {
@@ -198,15 +209,15 @@ class RelayDoRepository(
         assignedByActor?.documents?.forEach { doc ->
             val task = doc.toObject(SharedTask::class.java)
             if (task != null && !task.deleted && task.groupId == groupId) {
-                refs[doc.id] = doc.reference
+                refs[doc.id] = doc.reference to task.copy(id = doc.id)
             }
         }
 
         if (refs.isEmpty()) return
-        refs.values.toList().chunked(400).forEach { chunk ->
+        refs.values.toList().chunked(200).forEach { chunk ->
             runCatching {
                 db.runBatch { batch ->
-                    chunk.forEach { ref ->
+                    chunk.forEach { (ref, task) ->
                         batch.update(
                             ref,
                             mapOf(
@@ -215,6 +226,19 @@ class RelayDoRepository(
                                 "deletedByUid" to uid,
                                 "deletedByName" to actorName,
                                 "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        val timelineRef = ref.collection("events").document()
+                        batch.set(
+                            timelineRef,
+                            buildTimelineEventPayload(
+                                taskId = task.id,
+                                groupId = groupId,
+                                eventType = TaskTimelineEventType.SOFT_DELETED,
+                                actorUid = uid,
+                                actorName = actorName,
+                                summary = "$actorName archived \"${task.title}\" while leaving/removing the team",
+                                participantUids = listOf(task.assignerId, task.assigneeId)
                             )
                         )
                     }
@@ -323,6 +347,79 @@ class RelayDoRepository(
         }
     }
 
+    override suspend fun updateNotificationPrefs(
+        quietHoursEnabled: Boolean,
+        quietHoursStartHour: Int,
+        quietHoursEndHour: Int,
+        utcOffsetMinutes: Int
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        return runCatching {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "quietHoursEnabled" to quietHoursEnabled,
+                    "quietHoursStartHour" to quietHoursStartHour.coerceIn(0, 23),
+                    "quietHoursEndHour" to quietHoursEndHour.coerceIn(0, 23),
+                    "utcOffsetMinutes" to utcOffsetMinutes,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Unit
+        }.onFailure { err ->
+            Log.w(TAG, "Notification prefs sync deferred: ${err.message}")
+        }
+    }
+
+    override suspend fun deleteCurrentUserAccount(): Result<Unit> {
+        return try {
+            val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in."))
+            val uid = user.uid
+            // Delete Firestore profile doc first while still authenticated
+            runCatching {
+                db.collection("users").document(uid).delete().await()
+            }.onFailure { err ->
+                handleFirestoreError(err, OperationType.DELETE, "users/$uid")
+            }
+            user.delete().await()
+            Result.success(Unit)
+        } catch (e: com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(
+                IllegalStateException("For security, please sign out, sign back in with Google, and then delete your account.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateGroupDetails(
+        group: TaskGroup,
+        newName: String,
+        newAccentIndex: Int
+    ): Result<Unit> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            require(group.ownerId == uid) { "Only the team creator can edit team details." }
+            val cleanName = newName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Team name cannot be empty." }
+            db.collection("groups").document(group.id).update(
+                mapOf(
+                    "name" to cleanName,
+                    "accentIndex" to newAccentIndex.coerceIn(0, 5),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Real-Time Streams ---
 
     override fun observeGroups(): Flow<List<TaskGroup>> = flow {
@@ -365,6 +462,7 @@ class RelayDoRepository(
         emitAll(
             db.collection(path)
                 .whereEqualTo("assigneeId", uid)
+                .limit(250)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(SharedTask::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -406,6 +504,7 @@ class RelayDoRepository(
         emitAll(
             db.collection(path)
                 .whereEqualTo("assignerId", uid)
+                .limit(250)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(SharedTask::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -479,6 +578,7 @@ class RelayDoRepository(
         emitAll(
             db.collection(path)
                 .whereEqualTo("recipientUid", uid)
+                .limit(150)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(ActivityEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -518,7 +618,7 @@ class RelayDoRepository(
             val displayName = currentUserDisplayName()
             val groupRef = db.collection("groups").document()
             path = groupRef.path
-            val inviteCode = generateInviteCode()
+            val inviteCode = generateUniqueInviteCode()
             val inviteRef = db.collection("invites").document(inviteCode)
             val createdSummary = "$displayName created $cleanName".take(160)
 
@@ -617,7 +717,7 @@ class RelayDoRepository(
         return try {
             val uid = requireUserId()
             require(group.ownerId == uid) { "Only the group creator can generate a new invite code." }
-            val newCode = generateInviteCode()
+            val newCode = generateUniqueInviteCode()
             val groupRef = db.collection("groups").document(group.id)
             val oldInviteRef = group.inviteCode.takeIf { it.isNotBlank() && !group.inviteRevoked }
                 ?.let { db.collection("invites").document(it) }
@@ -867,7 +967,10 @@ class RelayDoRepository(
             val displayName = currentUserDisplayName()
             val groupRef = db.collection("groups").document(group.id)
             val shouldDeleteInvite = !group.inviteRevoked && group.inviteCode.isNotBlank()
-            if (shouldDeleteInvite) {
+            val inviteExists = shouldDeleteInvite && runCatching {
+                db.collection("invites").document(group.inviteCode).get().await().exists()
+            }.getOrDefault(false)
+            if (inviteExists) {
                 val inviteRef = db.collection("invites").document(group.inviteCode)
                 db.runBatch { batch ->
                     batch.delete(groupRef)
@@ -919,7 +1022,9 @@ class RelayDoRepository(
             require(assigneeId != uid) { "Select another teammate in ${group.name} to assign this task." }
             require(assigneeId in group.memberUids) { "Selected assignee must be a member of ${group.name}." }
 
-            val assignerName = currentUserDisplayName()
+            val assignerName = group.memberNames[uid]?.trim()?.takeIf { it.isNotEmpty() }
+                ?.take(80)
+                ?: currentUserDisplayName()
             val assigneeName = group.memberDisplayName(assigneeId).take(80)
             val safeInterval = overdueIntervalMinutes.coerceIn(1, 1440)
             val cleanDescription = description.trim().take(500)
@@ -1075,6 +1180,7 @@ class RelayDoRepository(
             val groupRef = db.collection("groups").document(group.id)
             val userProfile = readCurrentUserProfileOrNull(uid)
 
+            val dueChanged = task.dueMillis() != dueAtMillis
             val taskUpdate = mutableMapOf<String, Any?>(
                 "title" to cleanTitle,
                 "description" to cleanDescription,
@@ -1089,13 +1195,16 @@ class RelayDoRepository(
                 "overdueNudgeMessage" to cleanNudgeMsg,
                 "assigneeId" to assigneeId,
                 "assigneeName" to assigneeName,
-                "status" to TaskStatus.PENDING.name,
-                "refusalReason" to null,
-                "refusedAt" to null,
-                "proposedDueAt" to null,
-                "proposedReason" to null,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            // Preserve pending reschedule proposals on typo/description edits
+            if (assigneeChanged || dueChanged) {
+                taskUpdate["status"] = TaskStatus.PENDING.name
+                taskUpdate["refusalReason"] = null
+                taskUpdate["refusedAt"] = null
+                taskUpdate["proposedDueAt"] = null
+                taskUpdate["proposedReason"] = null
+            }
             if (assigneeChanged) {
                 taskUpdate["firstOpenedAt"] = null
                 taskUpdate["reassignedAt"] = FieldValue.serverTimestamp()
@@ -1108,8 +1217,70 @@ class RelayDoRepository(
                 "$actorName updated \"$cleanTitle\"".take(160)
             }
 
+            val timelineRef = taskRef.collection("events").document()
+            val activityRef = db.collection("activity").document()
+            val timelineType = if (assigneeChanged) TaskTimelineEventType.REASSIGNED else TaskTimelineEventType.EDITED
+            val activityType = if (assigneeChanged) ActivityEventType.TASK_REASSIGNED else ActivityEventType.TASK_EDITED
+            val summary = if (assigneeChanged) {
+                "$actorName edited & reassigned \"$cleanTitle\" to $assigneeName (due $dueLabel)"
+            } else {
+                "$actorName updated \"$cleanTitle\" (due $dueLabel)"
+            }
+            val timelinePayload = buildTimelineEventPayload(
+                taskId = task.id,
+                groupId = group.id,
+                eventType = timelineType,
+                actorUid = uid,
+                actorName = actorName,
+                summary = summary,
+                participantUids = listOf(uid, task.assigneeId, assigneeId),
+                note = cleanDescription.ifBlank { null },
+                previousDueAt = task.dueAt,
+                newDueAt = dueTs,
+                targetUid = assigneeId,
+                targetName = assigneeName
+            )
+            val activityPayload = mapOf(
+                "recipientUid" to assigneeId,
+                "actorUid" to uid,
+                "actorName" to actorName,
+                "groupId" to group.id,
+                "groupName" to group.name.take(60),
+                "taskId" to task.id,
+                "taskTitle" to cleanTitle,
+                "importance" to importance.name,
+                "notifyImmediately" to notifyImmediately,
+                "eventType" to activityType.name,
+                "message" to "$actorName updated \"$cleanTitle\" • Due $dueLabel".take(240),
+                "read" to false,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+
             db.runBatch { batch ->
                 batch.update(taskRef, taskUpdate)
+                batch.set(timelineRef, timelinePayload)
+                batch.set(activityRef, activityPayload)
+                if (assigneeChanged && task.assigneeId.isNotBlank() && task.assigneeId != uid && task.assigneeId in group.memberUids) {
+                    val prevActivityRef = db.collection("activity").document()
+                    batch.set(
+                        prevActivityRef,
+                        mapOf(
+                            "recipientUid" to task.assigneeId,
+                            "actorUid" to uid,
+                            "actorName" to actorName,
+                            "groupId" to group.id,
+                            "groupName" to group.name.take(60),
+                            "taskId" to task.id,
+                            "taskTitle" to cleanTitle,
+                            "importance" to importance.name,
+                            "notifyImmediately" to notifyImmediately,
+                            "eventType" to ActivityEventType.TASK_REASSIGNED.name,
+                            "message" to "$actorName reassigned \"$cleanTitle\" to $assigneeName".take(240),
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
                 batch.update(
                     groupRef,
                     mapOf(
@@ -1128,54 +1299,6 @@ class RelayDoRepository(
                     )
                 }
             }.await()
-
-            // Append timeline + notification best-effort (keeps core edit compatible with both existing and updated rules).
-            runCatching {
-                val timelineRef = taskRef.collection("events").document()
-                val activityRef = db.collection("activity").document()
-                val timelineType = if (assigneeChanged) TaskTimelineEventType.REASSIGNED else TaskTimelineEventType.EDITED
-                val activityType = if (assigneeChanged) ActivityEventType.TASK_REASSIGNED else ActivityEventType.TASK_EDITED
-                val summary = if (assigneeChanged) {
-                    "$actorName edited & reassigned \"$cleanTitle\" to $assigneeName (due $dueLabel)"
-                } else {
-                    "$actorName updated \"$cleanTitle\" (due $dueLabel)"
-                }
-                val timelinePayload = buildTimelineEventPayload(
-                    taskId = task.id,
-                    groupId = group.id,
-                    eventType = timelineType,
-                    actorUid = uid,
-                    actorName = actorName,
-                    summary = summary,
-                    participantUids = listOf(uid, task.assigneeId, assigneeId),
-                    note = cleanDescription.ifBlank { null },
-                    previousDueAt = task.dueAt,
-                    newDueAt = dueTs,
-                    targetUid = assigneeId,
-                    targetName = assigneeName
-                )
-                val activityPayload = mapOf(
-                    "recipientUid" to assigneeId,
-                    "actorUid" to uid,
-                    "actorName" to actorName,
-                    "groupId" to group.id,
-                    "groupName" to group.name.take(60),
-                    "taskId" to task.id,
-                    "taskTitle" to cleanTitle,
-                    "importance" to importance.name,
-                    "notifyImmediately" to notifyImmediately,
-                    "eventType" to activityType.name,
-                    "message" to "$actorName updated \"$cleanTitle\" • Due $dueLabel".take(240),
-                    "read" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-                db.runBatch { batch ->
-                    batch.set(timelineRef, timelinePayload)
-                    batch.set(activityRef, activityPayload)
-                }.await()
-            }.onFailure { err ->
-                Log.w(TAG, "Optional edit timeline/activity logging skipped: ${err.message}")
-            }
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1696,8 +1819,12 @@ class RelayDoRepository(
                 ?.toDate()?.time ?: 0L
             if (lastNudgeMillis > 0L) {
                 val elapsed = System.currentTimeMillis() - lastNudgeMillis
-                if (elapsed in 0L until TaskAccessPolicy.NUDGE_COOLDOWN_MS) {
-                    val secsLeft = ((TaskAccessPolicy.NUDGE_COOLDOWN_MS - elapsed + 999L) / 1000L).coerceAtLeast(1L)
+                if (elapsed < TaskAccessPolicy.NUDGE_COOLDOWN_MS) {
+                    val secsLeft = if (elapsed < 0L) {
+                        (TaskAccessPolicy.NUDGE_COOLDOWN_MS / 1000L)
+                    } else {
+                        ((TaskAccessPolicy.NUDGE_COOLDOWN_MS - elapsed + 999L) / 1000L).coerceAtLeast(1L)
+                    }
                     return Result.failure(
                         IllegalStateException("Please wait ${secsLeft}s before sending another nudge.")
                     )
@@ -1711,7 +1838,8 @@ class RelayDoRepository(
 
             val customNote = task.overdueNudgeMessage.takeIf { it.isNotBlank() }
                 ?: "Friendly reminder — this task is waiting on you!"
-            val nextNudgeNumber = task.nudgeCount + 1L
+            val freshNudgeCount = freshSnap.getLong("nudgeCount") ?: task.nudgeCount
+            val nextNudgeNumber = freshNudgeCount + 1L
 
             val timelinePayload = buildTimelineEventPayload(
                 taskId = task.id,
@@ -1865,6 +1993,31 @@ class RelayDoRepository(
                 )
                 batch.set(timelineRef, timelinePayload)
                 batch.set(activityRef, activityPayload)
+                if (task.assigneeId.isNotBlank() &&
+                    task.assigneeId != newAssigneeId &&
+                    task.assigneeId != uid &&
+                    task.assigneeId in group.memberUids
+                ) {
+                    val prevActivityRef = db.collection("activity").document()
+                    batch.set(
+                        prevActivityRef,
+                        mapOf(
+                            "recipientUid" to task.assigneeId,
+                            "actorUid" to uid,
+                            "actorName" to actorName,
+                            "groupId" to group.id,
+                            "groupName" to group.name.take(60),
+                            "taskId" to task.id,
+                            "taskTitle" to task.title.take(120),
+                            "importance" to task.importanceEnum().name,
+                            "notifyImmediately" to true,
+                            "eventType" to ActivityEventType.TASK_REASSIGNED.name,
+                            "message" to "$actorName reassigned \"${task.title}\" to $newAssigneeName".take(240),
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
                 batch.update(
                     groupRef,
                     mapOf(
@@ -2078,6 +2231,7 @@ class RelayDoRepository(
         return try {
             val snap = db.collection("activity")
                 .whereEqualTo("recipientUid", uid)
+                .limit(150)
                 .get()
                 .await()
             val unread = snap.toObjects(ActivityEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2097,6 +2251,7 @@ class RelayDoRepository(
         return try {
             val snap = db.collection("tasks")
                 .whereEqualTo("assigneeId", uid)
+                .limit(250)
                 .get()
                 .await()
             val tasks = snap.toObjects(SharedTask::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)

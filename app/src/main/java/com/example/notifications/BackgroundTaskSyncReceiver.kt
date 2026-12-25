@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.RelayDoApplication
+import com.example.data.logging.RelayDiagnostics
 import com.example.ui.theme.ThemePreferencesStore
 import com.example.widget.RelayDoWidgetUpdater
 import com.google.firebase.Firebase
@@ -56,7 +57,9 @@ class BootRescheduleReceiver : BroadcastReceiver() {
 
     companion object {
         private val receiverScope = CoroutineScope(
-            SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+            SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+                RelayDiagnostics.recordError("BootRescheduleReceiver", "Unhandled coroutine error", t)
+            }
         )
 
         private val SUPPORTED_ACTIONS = setOf(

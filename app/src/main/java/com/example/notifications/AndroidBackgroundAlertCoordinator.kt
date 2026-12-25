@@ -1,20 +1,29 @@
 package com.example.notifications
 
 import android.content.Context
+import com.example.data.logging.RelayDiagnostics
 import com.example.domain.coroutines.DefaultRelayDispatchers
 import com.example.domain.coroutines.RelayDispatchers
 import com.example.domain.model.ActivityEvent
 import com.example.domain.model.SharedTask
 import com.example.domain.repository.BackgroundAlertCoordinator
 import com.example.domain.repository.TaskBoardRepository
+import com.example.integrations.calendar.CalendarPreferencesStore
+import com.example.integrations.calendar.CalendarSyncWorker
+import com.example.integrations.share.ShareDraftStore
 import com.example.ui.theme.AppAppearanceState
 import com.example.widget.RelayDoWidgetUpdater
 import com.example.widget.WidgetSnapshotStore
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Coordinates alarms, WorkManager jobs, seen-notification persistence, and home-screen widgets
@@ -24,7 +33,9 @@ class AndroidBackgroundAlertCoordinator(
     private val context: Context,
     private val dispatchers: RelayDispatchers = DefaultRelayDispatchers,
     private val applicationScope: CoroutineScope = CoroutineScope(
-        SupervisorJob() + dispatchers.io + CoroutineExceptionHandler { _, _ -> }
+        SupervisorJob() + dispatchers.io + CoroutineExceptionHandler { _, t ->
+            RelayDiagnostics.recordError("AlertCoordinator", "Unhandled alert error", t)
+        }
     )
 ) : BackgroundAlertCoordinator {
 
@@ -148,11 +159,40 @@ class AndroidBackgroundAlertCoordinator(
 
     override fun clearAllOnSignOut() {
         applicationScope.launch {
-            RelayDoLiveSyncService.stop(appContext)
-            OverdueReminderScheduler.clearAllReminders(appContext)
-            RelayDoNotificationManager.clearSeenIds(appContext)
-            WidgetSnapshotStore.clear(appContext)
-            RelayDoWidgetUpdater.updateAll(appContext, force = true)
+            performFullSignOutCleanup()
         }
+    }
+
+    override suspend fun awaitClearAllOnSignOut() {
+        withContext(dispatchers.io) {
+            performFullSignOutCleanup()
+        }
+    }
+
+    private suspend fun performFullSignOutCleanup() {
+        val uid = Firebase.auth.currentUser?.uid
+        // Clear FCM token server-side & locally so User A never receives pushes on User B's session
+        runCatching {
+            withTimeoutOrNull(4_000L) {
+                if (!uid.isNullOrBlank()) {
+                    val repo = (appContext as? com.example.RelayDoApplication)?.appContainer?.taskBoardRepository
+                    repo?.updateFcmToken("")
+                }
+                FirebaseMessaging.getInstance().deleteToken().await()
+            }
+        }
+        RelayDoLiveSyncService.stop(appContext)
+        CalendarSyncWorker.schedule(appContext, enabled = false)
+        runCatching {
+            val calStore = (appContext as? com.example.RelayDoApplication)?.appContainer?.calendarPreferencesStore
+                ?: CalendarPreferencesStore(appContext)
+            calStore.clearBindings()
+            calStore.update { it.copy(enabled = false) }
+        }
+        ShareDraftStore.clear(appContext)
+        OverdueReminderScheduler.clearAllReminders(appContext)
+        RelayDoNotificationManager.clearSeenIds(appContext)
+        WidgetSnapshotStore.clear(appContext)
+        RelayDoWidgetUpdater.updateAll(appContext, force = true)
     }
 }

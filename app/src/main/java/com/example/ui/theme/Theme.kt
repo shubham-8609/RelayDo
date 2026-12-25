@@ -97,14 +97,10 @@ private fun buildMaterialColorScheme(
     seedColor: Color,
     isDark: Boolean,
     isAmoled: Boolean,
-    style: ColorStyle,
-    spec: ColorSpec
+    style: ColorStyle
 ): ColorScheme {
     val hct = Hct.fromInt(seedColor.toArgb())
-    val specVersion = when (spec) {
-        ColorSpec.SPEC_2025 -> MkColorSpec.SpecVersion.SPEC_2025
-        ColorSpec.CLASSIC -> MkColorSpec.SpecVersion.SPEC_2021
-    }
+    val specVersion = MkColorSpec.SpecVersion.SPEC_2025
     val platform = DynamicScheme.Platform.PHONE
     val scheme: DynamicScheme = when (style) {
         ColorStyle.TONAL_SPOT -> SchemeTonalSpot(hct, isDark, 0.0, specVersion, platform)
@@ -248,27 +244,18 @@ fun RelayDoTheme(
     val targetColorScheme = remember(
         appearance.colorPreset,
         appearance.colorStyle,
-        appearance.colorSpec,
         appearance.themeMode,
         isDark,
         context
     ) {
         if (appearance.colorPreset == ColorPreset.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val dynamicBase = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            if (appearance.colorStyle == ColorStyle.TONAL_SPOT &&
-                appearance.colorSpec == ColorSpec.CLASSIC &&
-                !isAmoled
-            ) {
-                dynamicBase
-            } else {
-                buildMaterialColorScheme(
-                    seedColor = dynamicBase.primary,
-                    isDark = isDark,
-                    isAmoled = isAmoled,
-                    style = appearance.colorStyle,
-                    spec = appearance.colorSpec
-                )
-            }
+            buildMaterialColorScheme(
+                seedColor = dynamicBase.primary,
+                isDark = isDark,
+                isAmoled = isAmoled,
+                style = appearance.colorStyle
+            )
         } else {
             val seed = if (appearance.colorPreset == ColorPreset.DYNAMIC) {
                 if (isDark) IndigoPrimaryDark else IndigoPrimaryLight
@@ -279,8 +266,7 @@ fun RelayDoTheme(
                 seedColor = seed,
                 isDark = isDark,
                 isAmoled = isAmoled,
-                style = appearance.colorStyle,
-                spec = appearance.colorSpec
+                style = appearance.colorStyle
             )
         }
     }

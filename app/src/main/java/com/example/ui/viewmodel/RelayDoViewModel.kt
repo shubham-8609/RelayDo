@@ -292,7 +292,7 @@ class RelayDoViewModel(
                         while (isActive) {
                             _nowMillis.value = System.currentTimeMillis()
                             alertCoordinator.checkAndFireDueOverdueAlarms()
-                            delay(15_000L)
+                            delay(60_000L)
                         }
                     }
                 }
@@ -303,17 +303,13 @@ class RelayDoViewModel(
             combine(inboxTasksState, groupsState) { tasksState, currentGroupsState ->
                 tasksState to currentGroupsState
             }.collect { (tasksState, currentGroupsState) ->
-                if (tasksState is UiState.Success) {
-                    val groupsLoaded = currentGroupsState is UiState.Success
-                    val activeGroupIds = (currentGroupsState as? UiState.Success)
-                        ?.data
-                        ?.map { it.id }
-                        ?.toSet()
-                        .orEmpty()
+                // Wait until both tasks & team membership load so left-team tasks never fire alarms
+                if (tasksState is UiState.Success && currentGroupsState is UiState.Success) {
+                    val activeGroupIds = currentGroupsState.data.map { it.id }.toSet()
                     alertCoordinator.syncAssignedOverdueAlarms(
                         tasks = tasksState.data,
                         activeGroupIds = activeGroupIds,
-                        groupsLoaded = groupsLoaded
+                        groupsLoaded = true
                     )
                 }
             }
@@ -333,11 +329,14 @@ class RelayDoViewModel(
                 .collect { (tasksState, currentGroupsState, counts) ->
                     if (tasksState is UiState.Success && currentGroupsState is UiState.Success) {
                         val activeGroupIds = currentGroupsState.data.map { it.id }.toSet()
+                        val inboxCompleted = tasksState.data.count {
+                            !it.deleted && it.statusEnum() == TaskStatus.COMPLETED
+                        }
                         alertCoordinator.syncWidgets(
                             assignedTasks = tasksState.data,
                             activeGroupIds = activeGroupIds,
                             groupsLoaded = true,
-                            completedTotal = counts.second,
+                            completedTotal = inboxCompleted,
                             teamsCount = counts.third
                         )
                     }
@@ -386,7 +385,7 @@ class RelayDoViewModel(
                         block()
                     }
                 } catch (_: TimeoutCancellationException) {
-                    val timeoutMsg = "Request timed out due to a slow internet connection. Please retry."
+                    val timeoutMsg = "Still syncing on a slow connection — check before retrying to avoid duplicates."
                     Result.failure(IllegalStateException(timeoutMsg))
                 } finally {
                     slowJob.cancel()
@@ -429,7 +428,60 @@ class RelayDoViewModel(
     fun updateAppearance(transform: (AppAppearanceState) -> AppAppearanceState) {
         val previous = appearanceStore.state.value
         appearanceStore.update(transform)
-        alertCoordinator.onAppearanceChanged(previous, appearanceStore.state.value)
+        val current = appearanceStore.state.value
+        alertCoordinator.onAppearanceChanged(previous, current)
+        if (previous.quietHoursEnabled != current.quietHoursEnabled ||
+            previous.quietHoursStartHour != current.quietHoursStartHour ||
+            previous.quietHoursEndHour != current.quietHoursEndHour
+        ) {
+            val offsetMinutes = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            viewModelScope.launch {
+                repository.updateNotificationPrefs(
+                    quietHoursEnabled = current.quietHoursEnabled,
+                    quietHoursStartHour = current.quietHoursStartHour,
+                    quietHoursEndHour = current.quietHoursEndHour,
+                    utcOffsetMinutes = offsetMinutes
+                )
+            }
+        }
+    }
+
+    fun updateGroupDetails(
+        group: TaskGroup,
+        newName: String,
+        newAccentIndex: Int,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = withBusyMutation {
+                repository.updateGroupDetails(group, newName.trim(), newAccentIndex)
+            }
+            result.onSuccess {
+                emitMessage("Updated \"${newName.trim()}\"")
+                onDone()
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Failed to update team")
+            }
+        }
+    }
+
+    fun deleteAccount(
+        onDeleted: suspend () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = withBusyMutation {
+                repository.deleteCurrentUserAccount()
+            }
+            result.onSuccess {
+                alertCoordinator.awaitClearAllOnSignOut()
+                onDeleted()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not delete account."
+                emitMessage(msg)
+                onFailure(msg)
+            }
+        }
     }
 
     fun recheckUnreadNotifications() {
@@ -806,12 +858,15 @@ class RelayDoViewModel(
             emitMessage("Group not found for recurring task")
             return
         }
-        val offsetMillis = when (task.cadenceEnum()) {
-            TaskCadence.DAILY -> 24L * 60L * 60L * 1000L
-            TaskCadence.WEEKLY -> 7L * 24L * 60L * 60L * 1000L
-            TaskCadence.ONCE -> 24L * 60L * 60L * 1000L
-        }
         val baseMillis = maxOf(task.dueMillis(), System.currentTimeMillis())
+        val cal = java.util.Calendar.getInstance().apply {
+            timeInMillis = baseMillis
+            when (task.cadenceEnum()) {
+                TaskCadence.DAILY -> add(java.util.Calendar.DAY_OF_YEAR, 1)
+                TaskCadence.WEEKLY -> add(java.util.Calendar.DAY_OF_YEAR, 7)
+                TaskCadence.ONCE -> add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+        }
         createTask(
             group = group,
             assigneeId = task.assigneeId,
@@ -820,7 +875,7 @@ class RelayDoViewModel(
             importance = task.importanceEnum(),
             category = task.categoryEnum(),
             cadence = task.cadenceEnum(),
-            dueAtMillis = baseMillis + offsetMillis,
+            dueAtMillis = cal.timeInMillis,
             allowRefusal = task.allowRefusal,
             persistentOverdueEnabled = task.persistentOverdueEnabled,
             overdueIntervalMinutes = task.intervalMinutesInt(),
@@ -888,6 +943,10 @@ class RelayDoViewModel(
         alertCoordinator.clearAllOnSignOut()
     }
 
+    suspend fun awaitClearLocalRemindersOnSignOut() {
+        alertCoordinator.awaitClearAllOnSignOut()
+    }
+
     companion object {
         private const val KEY_INBOX_PREFIX = "inbox_filter"
         private const val KEY_SENT_PREFIX = "sent_filter"
@@ -901,12 +960,15 @@ class RelayDoViewModel(
             val statusName = handle.get<String>("${prefix}_status")
             val categoryName = handle.get<String>("${prefix}_category")
             val importanceName = handle.get<String>("${prefix}_importance")
+            val sortName = handle.get<String>("${prefix}_sort")
             val searchQuery = handle.get<String>("${prefix}_query").orEmpty()
             return TaskFilterCriteria(
                 status = TaskFilter.entries.firstOrNull { it.name == statusName } ?: defaultStatus,
                 category = TaskCategory.entries.firstOrNull { it.name == categoryName },
                 importance = TaskImportance.entries.firstOrNull { it.name == importanceName },
-                searchQuery = searchQuery
+                searchQuery = searchQuery,
+                sortOption = com.example.domain.policy.TaskSortOption.entries.firstOrNull { it.name == sortName }
+                    ?: com.example.domain.policy.TaskSortOption.DUE_SOONEST
             )
         }
 
@@ -918,6 +980,7 @@ class RelayDoViewModel(
             handle["${prefix}_status"] = criteria.status.name
             handle["${prefix}_category"] = criteria.category?.name
             handle["${prefix}_importance"] = criteria.importance?.name
+            handle["${prefix}_sort"] = criteria.sortOption.name
             handle["${prefix}_query"] = criteria.searchQuery
         }
     }

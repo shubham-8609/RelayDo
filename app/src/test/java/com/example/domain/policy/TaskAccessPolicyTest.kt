@@ -225,6 +225,26 @@ class TaskAccessPolicyTest {
                 createdAt = Timestamp(Date(2_000L))
             )
         )
-        assertFalse(TaskAccessPolicy.hasReachedExtensionLimit(base.copy(rescheduleCount = 2L), twoApproved))
+        // Server Firestore rules strictly cap total reschedule proposals at 2
+        assertTrue(TaskAccessPolicy.hasReachedExtensionLimit(base.copy(rescheduleCount = 2L), twoApproved))
+        assertFalse(TaskAccessPolicy.hasReachedExtensionLimit(base.copy(rescheduleCount = 1L), twoApproved))
+    }
+
+    @Test
+    fun `nudge cooldown guards against negative clock skew and sortTasks honors order`() {
+        val now = 1_700_000_000_000L
+        val futureNudge = SharedTask(
+            id = "t_skew",
+            assignerId = "u1",
+            assigneeId = "u2",
+            lastNudgeAt = Timestamp(Date(now + 10_000L))
+        )
+        assertEquals(TaskAccessPolicy.NUDGE_COOLDOWN_MS, TaskAccessPolicy.remainingNudgeCooldownMs(futureNudge, now))
+
+        val tUrgent = SharedTask(id = "u", title = "Urgent", importance = TaskImportance.URGENT.name, dueAt = Timestamp(Date(now + 90_000L)), assigneeName = "Zoe")
+        val tLowSoon = SharedTask(id = "l", title = "Low Soon", importance = TaskImportance.LOW.name, dueAt = Timestamp(Date(now + 10_000L)), assigneeName = "Amy")
+        assertEquals(listOf("l", "u"), TaskAccessPolicy.sortTasks(listOf(tUrgent, tLowSoon), TaskSortOption.DUE_SOONEST).map { it.id })
+        assertEquals(listOf("u", "l"), TaskAccessPolicy.sortTasks(listOf(tUrgent, tLowSoon), TaskSortOption.PRIORITY).map { it.id })
+        assertEquals(listOf("l", "u"), TaskAccessPolicy.sortTasks(listOf(tUrgent, tLowSoon), TaskSortOption.PERSON, preferAssigneeName = true).map { it.id })
     }
 }

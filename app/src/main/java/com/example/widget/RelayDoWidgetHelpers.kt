@@ -310,7 +310,9 @@ object RelayDoWidgetUpdater {
     }
 
     private val receiverScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            com.example.data.logging.RelayDiagnostics.recordError("WidgetHelpers", "Unhandled widget error", t)
+        }
     )
 
     internal fun handleWidgetBroadcast(
@@ -334,7 +336,6 @@ object RelayDoWidgetUpdater {
                             val taskId = intent.getStringExtra(RelayDoWidgetActions.EXTRA_WIDGET_TASK_ID).orEmpty()
                             if (taskId.isNotBlank()) {
                                 val removed = WidgetSnapshotStore.markTaskCompletedOptimistically(appContext, taskId)
-                                OverdueReminderScheduler.cancelReminder(appContext, taskId)
                                 updateAll(appContext, force = true)
                                 if (removed != null) {
                                     WidgetSyncWorker.enqueueCompleteTask(appContext, removed)

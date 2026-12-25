@@ -4,10 +4,12 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.example.RelayDoApplication
 import com.example.domain.model.SharedTask
 import com.example.domain.model.TaskImportance
 import com.example.domain.model.TaskStatus
 import com.example.domain.policy.TaskAccessPolicy
+import com.example.ui.theme.ThemePreferencesStore
 import org.json.JSONObject
 
 data class OverdueReminderEntry(
@@ -58,6 +60,9 @@ object OverdueReminderScheduler {
     private const val PREFS_NAME = "relaydo_overdue_reminders"
     private const val SNAPSHOT_PREFS = "relaydo_pending_snapshot"
     const val EXTRA_TASK_ID = "extra_task_id"
+    const val EXTRA_IS_PRE_DUE = "extra_is_pre_due"
+    private const val QUIET_HOURS_DEFER_MS = 30L * 60_000L
+    private const val PRE_DUE_REQUEST_OFFSET = 100_000
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -122,6 +127,14 @@ object OverdueReminderScheduler {
             cancelReminder(appContext, staleId)
         }
 
+        val appearance = (appContext as? RelayDoApplication)
+            ?.appContainer
+            ?.themePreferencesStore
+            ?.state
+            ?.value
+            ?: ThemePreferencesStore(appContext).state.value
+        val preDueMs = appearance.preDueReminderMinutes.coerceIn(0, 120) * 60_000L
+
         val now = System.currentTimeMillis()
         eligibleTasks.forEach { task ->
             val previous = getEntry(appContext, task.id)
@@ -138,6 +151,11 @@ object OverdueReminderScheduler {
             )
             saveEntry(appContext, entry)
             scheduleAlarm(appContext, entry.taskId, computeNextTriggerMillis(entry, now))
+            if (preDueMs > 0L && entry.dueAtMillis - preDueMs > now + 5_000L) {
+                schedulePreDueAlarm(appContext, entry.taskId, entry.dueAtMillis - preDueMs)
+            } else {
+                cancelPreDueAlarm(appContext, entry.taskId)
+            }
         }
     }
 
@@ -185,13 +203,49 @@ object OverdueReminderScheduler {
         }
     }
 
+    fun firePreDueReminder(context: Context, entry: OverdueReminderEntry) {
+        val appContext = context.applicationContext
+        val importanceEnum = TaskImportance.fromRaw(entry.importance)
+        if (importanceEnum != TaskImportance.URGENT && RelayDoNotificationManager.isQuietHoursActive(appContext)) {
+            return
+        }
+        val minsLeft = ((entry.dueAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L)
+            .coerceAtLeast(1L)
+        RelayDoNotificationManager.postNotification(
+            context = appContext,
+            channelId = RelayDoNotificationManager.CHANNEL_ASSIGNED,
+            notificationId = notificationIdFor(entry.taskId) + PRE_DUE_REQUEST_OFFSET,
+            title = "Due soon: ${entry.title}",
+            body = "${entry.groupName} (${entry.assignerName}) — due in ~${minsLeft}m.",
+            importance = importanceEnum,
+            ongoing = false,
+            taskId = entry.taskId,
+            targetTab = "INBOX",
+            includeTaskActions = true
+        )
+    }
+
+    @Synchronized
+    fun snoozeReminder(context: Context, taskId: String, snoozeDurationMs: Long = 15L * 60_000L) {
+        val appContext = context.applicationContext
+        val entry = getEntry(appContext, taskId) ?: return
+        val nextAt = System.currentTimeMillis() + snoozeDurationMs.coerceAtLeast(60_000L)
+        saveEntry(appContext, entry.copy(lastFiredMillis = System.currentTimeMillis()))
+        scheduleAlarm(appContext, taskId, nextAt)
+    }
+
     fun fireAndReschedule(context: Context, entry: OverdueReminderEntry) {
         val appContext = context.applicationContext
         val now = System.currentTimeMillis()
+        val importanceEnum = TaskImportance.fromRaw(entry.importance)
+        if (importanceEnum != TaskImportance.URGENT && RelayDoNotificationManager.isQuietHoursActive(appContext)) {
+            scheduleAlarm(appContext, entry.taskId, now + QUIET_HOURS_DEFER_MS)
+            return
+        }
+
         val overdueMins = ((now - entry.dueAtMillis).coerceAtLeast(0L) / 60_000L)
         val overdueText = if (overdueMins < 1L) "just passed its due time" else "overdue by ${overdueMins}m"
         val customNote = entry.nudgeMessage.takeIf { it.isNotBlank() }?.let { " • \"$it\"" } ?: ""
-        val importanceEnum = TaskImportance.fromRaw(entry.importance)
 
         RelayDoNotificationManager.postNotification(
             context = appContext,
@@ -202,7 +256,8 @@ object OverdueReminderScheduler {
             importance = importanceEnum,
             ongoing = false,
             taskId = entry.taskId,
-            targetTab = "INBOX"
+            targetTab = "INBOX",
+            includeTaskActions = true
         )
 
         val updated = entry.copy(lastFiredMillis = now)
@@ -230,7 +285,37 @@ object OverdueReminderScheduler {
         prefs(appContext).edit().remove(taskId).apply()
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         alarmManager.cancel(buildPendingIntent(appContext, taskId))
+        cancelPreDueAlarm(appContext, taskId)
         RelayDoNotificationManager.cancelNotification(appContext, notificationIdFor(taskId))
+        RelayDoNotificationManager.cancelNotification(appContext, notificationIdFor(taskId) + PRE_DUE_REQUEST_OFFSET)
+    }
+
+    private fun schedulePreDueAlarm(context: Context, taskId: String, triggerAtMillis: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 1_000L),
+            buildPreDuePendingIntent(context, taskId)
+        )
+    }
+
+    private fun cancelPreDueAlarm(context: Context, taskId: String) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(buildPreDuePendingIntent(context, taskId))
+    }
+
+    private fun buildPreDuePendingIntent(context: Context, taskId: String): PendingIntent {
+        val intent = Intent(context, OverdueNudgeReceiver::class.java).apply {
+            action = "com.example.ACTION_PRE_DUE_REMINDER.$taskId"
+            putExtra(EXTRA_TASK_ID, taskId)
+            putExtra(EXTRA_IS_PRE_DUE, true)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notificationIdFor(taskId) + PRE_DUE_REQUEST_OFFSET,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     @Synchronized

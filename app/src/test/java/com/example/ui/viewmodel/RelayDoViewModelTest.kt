@@ -139,12 +139,12 @@ class RelayDoViewModelTest {
                 cardCornerStyle = CardCornerStyle.ROUNDED,
                 workManagerReminderEnabled = true,
                 workManagerIntervalHours = 10,
-                showNavLabels = false
+                compactTaskCards = true
             )
         }
         assertEquals(CardCornerStyle.ROUNDED, vm.appearanceState.value.cardCornerStyle)
         assertEquals(10, vm.appearanceState.value.workManagerIntervalHours)
-        assertFalse(vm.appearanceState.value.showNavLabels)
+        assertTrue(vm.appearanceState.value.compactTaskCards)
         assertEquals(1, coordinator.appearanceUpdates)
 
         val nextFilter = TaskFilterCriteria(
@@ -285,14 +285,12 @@ class RelayDoViewModelTest {
         )
 
         val defaults = vm.appearanceState.value
-        assertEquals(420, defaults.tabAnimationDurationMs)
         assertTrue(defaults.showTopBarHistoryButton)
         assertFalse(defaults.useSystemFonts)
         assertTrue(defaults.swipeTabsEnabled)
 
         vm.updateAppearance {
             it.copy(
-                tabAnimationDurationMs = 650,
                 showTopBarHistoryButton = false,
                 useSystemFonts = true,
                 swipeTabsEnabled = false,
@@ -301,7 +299,6 @@ class RelayDoViewModelTest {
             )
         }
         val updated = vm.appearanceState.value
-        assertEquals(650, updated.tabAnimationDurationMs)
         assertFalse(updated.showTopBarHistoryButton)
         assertTrue(updated.useSystemFonts)
         assertFalse(updated.swipeTabsEnabled)
@@ -418,6 +415,31 @@ class RelayDoViewModelTest {
 
         assertEquals("g_squad" to "u2", fakeRepo.lastRemovedMember)
         assertEquals("Removed Alex from \"Launch Squad\"", snackbarDeferred.await())
+    }
+
+    @Test
+    fun `overdue alarms wait until groups finish loading`() = runTest(testDispatcher) {
+        val fakeRepo = FakeTaskBoardRepository().apply {
+            inboxFlow.value = listOf(
+                SharedTask(id = "t1", groupId = "g_old", assignerId = "u2", assigneeId = "u1", title = "Left Team")
+            )
+        }
+        val coordinator = FakeBackgroundAlertCoordinator()
+        // Override groups to never emit yet
+        val pendingGroupsRepo = object : TaskBoardRepository by fakeRepo {
+            override fun observeGroups(): Flow<List<TaskGroup>> = kotlinx.coroutines.flow.emptyFlow()
+        }
+        val vm = RelayDoViewModel(
+            repository = pendingGroupsRepo,
+            appearanceStore = FakeAppearanceStore(),
+            alertCoordinator = coordinator,
+            currentUserId = "u1",
+            enableClockTicker = false,
+            dispatchers = testDispatchers
+        )
+        advanceUntilIdle()
+        assertEquals(0, coordinator.syncedAlarmCount)
+        assertEquals(0, coordinator.syncedWidgetCount)
     }
 
     private class FakeAppearanceStore : AppearanceStore {

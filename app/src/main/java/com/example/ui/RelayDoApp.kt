@@ -164,7 +164,6 @@ import com.example.ui.viewmodel.RelayDoViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -265,6 +264,7 @@ fun RelayDoAppShell(
     var currentTab by rememberSaveable { mutableStateOf(RelayTab.INBOX) }
     var activeRoute by rememberSaveable { mutableStateOf(RelayRoute.MAIN) }
     var themesFocusSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var themesFocusOption by rememberSaveable { mutableStateOf<String?>(null) }
     val pagerState = rememberPagerState(
         initialPage = currentTab.ordinal,
         pageCount = { RelayTab.entries.size }
@@ -294,7 +294,8 @@ fun RelayDoAppShell(
     var taskForDetail by remember { mutableStateOf<SharedTask?>(null) }
     val restoredSelectedTaskId by viewModel.selectedTaskId.collectAsStateWithLifecycle()
     var unavailableEventDialog by remember { mutableStateOf<ActivityEvent?>(null) }
-    var showProfileDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by rememberSaveable { mutableStateOf(false) }
+    var dismissedCalendarKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeToast by remember { mutableStateOf<RelayToastMessage?>(null) }
     val liquidBackdrop = rememberRelayLiquidBackdrop(MaterialTheme.colorScheme.background)
     val chromeState = rememberEclipseChromeState()
@@ -340,7 +341,7 @@ fun RelayDoAppShell(
                 pagerState.animateScrollToPage(
                     page = currentTab.ordinal,
                     animationSpec = tween(
-                        durationMillis = appearance.tabAnimationDurationMs,
+                        durationMillis = 420,
                         easing = FastOutSlowInEasing
                     )
                 )
@@ -459,8 +460,9 @@ fun RelayDoAppShell(
                 activeShareDraft = draft
                 openAssignTaskGuarded(null)
             } else {
-                viewModel.emitMessage("Create or join a team with a teammate first to relay this item.")
-                ShareDraftStore.clear(context)
+                // Keep the draft persisted so the user can relay it after creating/joining a team
+                viewModel.emitMessage("Create or join a team with a teammate to relay your saved draft.")
+                currentTab = RelayTab.GROUPS
             }
             onConsumeOpenAssign()
             return@LaunchedEffect
@@ -478,6 +480,13 @@ fun RelayDoAppShell(
         }
     }
 
+    // Lightweight signature avoids re-running ContentResolver scans on firstOpenedAt/lastNudgeAt updates
+    val calendarSyncSignature = remember(allTasksList) {
+        allTasksList.map { t ->
+            "${t.id}|${t.status}|${t.dueMillis()}|${t.title}|${t.deleted}|${t.description.hashCode()}"
+        }
+    }
+
     // Debounced outbound Google Calendar sync (RelayDo -> CalendarContract)
     LaunchedEffect(
         calendarSettings.enabled,
@@ -486,7 +495,7 @@ fun RelayDoAppShell(
         calendarSettings.defaultReminderMinutes,
         calendarSettings.keepCompletedWithCheckmark,
         calendarSettings.syncSentTasksToo,
-        allTasksList,
+        calendarSyncSignature,
         activeGroupIds,
         groupsLoaded
     ) {
@@ -528,19 +537,22 @@ fun RelayDoAppShell(
     }
 
     // Two-way inbound change detector (Google Calendar -> RelayDo confirmation banner)
-    LaunchedEffect(calendarSettings.enabled, allTasksList, calendarObserverTick) {
+    LaunchedEffect(calendarSettings.enabled, calendarSyncSignature, calendarObserverTick, dismissedCalendarKeys) {
         if (!calendarSettings.enabled || !CalendarSyncEngine.hasReadPermission(context)) {
             pendingCalendarChanges = emptyList()
             return@LaunchedEffect
         }
         delay(350L)
-        pendingCalendarChanges = withContext(Dispatchers.IO) {
+        val detected = withContext(Dispatchers.IO) {
             CalendarSyncEngine.detectInboundChanges(
                 context = context,
                 store = resolvedCalendarStore,
                 tasks = allTasksList,
                 currentUserId = viewModel.currentUserId
             )
+        }
+        pendingCalendarChanges = detected.filterNot {
+            "${it.task.id}@${it.calendarDueMillis}" in dismissedCalendarKeys
         }
     }
 
@@ -555,10 +567,12 @@ fun RelayDoAppShell(
     }
 
     val currentUser = Firebase.auth.currentUser
-    val userDisplayName = currentUser?.displayName?.takeIf { it.isNotBlank() }
+    val userDisplayName = currentUserProfile?.displayName?.takeIf { it.isNotBlank() }
+        ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
         ?: currentUser?.email?.substringBefore("@")
         ?: "Teammate"
-    val userPhotoUrl = currentUser?.photoUrl?.toString()
+    val userPhotoUrl = currentUserProfile?.photoUrl?.takeIf { it.isNotBlank() }
+        ?: currentUser?.photoUrl?.toString()
 
     // Root responsive container providing both live Liquid Glass backdrop and Adaptive Window Width Class
     BoxWithConstraints(
@@ -578,7 +592,10 @@ fun RelayDoAppShell(
             LocalAdaptiveLayout provides adaptiveLayout
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                LiquidGlassBackdrop(enabled = appearance.liquidGlassEnabled)
+                // Avoid double radial-gradient overdraw on MAIN where .captureLiquidBackdrop renders it
+                if (activeRoute != RelayRoute.MAIN) {
+                    LiquidGlassBackdrop(enabled = appearance.liquidGlassEnabled)
+                }
 
                 // Material 3 Expressive Full-Screen Route Transitions
                 AnimatedContent(
@@ -599,8 +616,9 @@ fun RelayDoAppShell(
                                 onUpdateAppearance = onUpdateAppearance,
                                 calendarStore = resolvedCalendarStore,
                                 onCalendarMessage = { viewModel.emitMessage(it) },
-                                onOpenThemes = { sectionKey ->
+                                onOpenThemes = { sectionKey, optionId ->
                                     themesFocusSection = sectionKey
+                                    themesFocusOption = optionId
                                     activeRoute = RelayRoute.THEMES
                                 },
                                 onOpenAbout = { activeRoute = RelayRoute.ABOUT },
@@ -610,7 +628,18 @@ fun RelayDoAppShell(
 
                         RelayRoute.ABOUT -> {
                             AboutScreen(
+                                userEmail = currentUser?.email,
                                 onFeedback = { viewModel.emitMessage(it) },
+                                onDeleteAccount = {
+                                    viewModel.deleteAccount(
+                                        onDeleted = {
+                                            withContext(Dispatchers.Main) {
+                                                onBeforeSignOut()
+                                            }
+                                        },
+                                        onFailure = { /* message already emitted via snackbar */ }
+                                    )
+                                },
                                 onBack = { activeRoute = RelayRoute.SETTINGS }
                             )
                         }
@@ -620,8 +649,10 @@ fun RelayDoAppShell(
                                 appearance = appearance,
                                 onUpdateAppearance = onUpdateAppearance,
                                 initialExpandSection = themesFocusSection,
+                                initialHighlightOption = themesFocusOption,
                                 onBack = {
                                     themesFocusSection = null
+                                    themesFocusOption = null
                                     activeRoute = RelayRoute.SETTINGS
                                 }
                             )
@@ -914,13 +945,24 @@ fun RelayDoAppShell(
                                                     ) {
                                                         TextButton(
                                                             onClick = {
+                                                                val dismissKey = "${movedTask.id}@${topCalendarChange.calendarDueMillis}"
+                                                                dismissedCalendarKeys = dismissedCalendarKeys + dismissKey
+                                                                pendingCalendarChanges = pendingCalendarChanges.drop(1)
+                                                            }
+                                                        ) {
+                                                            Text("Dismiss")
+                                                        }
+                                                        TextButton(
+                                                            onClick = {
                                                                 scope.launch(Dispatchers.IO) {
                                                                     CalendarSyncEngine.revertEventToTaskDue(
                                                                         context = context,
                                                                         store = resolvedCalendarStore,
                                                                         task = movedTask
                                                                     )
-                                                                    calendarObserverTick += 1
+                                                                    withContext(Dispatchers.Main) {
+                                                                        calendarObserverTick += 1
+                                                                    }
                                                                 }
                                                                 pendingCalendarChanges = pendingCalendarChanges.drop(1)
                                                             }
@@ -946,7 +988,7 @@ fun RelayDoAppShell(
                                                                             persistentOverdueEnabled = movedTask.persistentOverdueEnabled,
                                                                             overdueIntervalMinutes = movedTask.intervalMinutesInt(),
                                                                             overdueNudgeMessage = movedTask.overdueNudgeMessage,
-                                                                            notifyImmediately = false
+                                                                            notifyImmediately = movedTask.notifyImmediately
                                                                         )
                                                                     }
                                                                 } else if (topCalendarChange.canProposeReschedule) {
@@ -1067,7 +1109,9 @@ fun RelayDoAppShell(
                                                     onClearAll = { viewModel.clearAllActivity(it) },
                                                     onEventClick = { event ->
                                                         viewModel.markActivityRead(event)
-                                                        if (!event.typeEnum().isGroupScoped()) {
+                                                        if (event.typeEnum().isGroupScoped()) {
+                                                            currentTab = RelayTab.GROUPS
+                                                        } else {
                                                             val matched = allTasksMap[event.taskId]
                                                             if (matched != null) {
                                                                 openTaskDetail(matched)
@@ -1149,7 +1193,7 @@ fun RelayDoAppShell(
                                                             pagerState.animateScrollToPage(
                                                                 page = targetTab.ordinal,
                                                                 animationSpec = tween(
-                                                                    durationMillis = appearance.tabAnimationDurationMs,
+                                                                    durationMillis = 420,
                                                                     easing = FastOutSlowInEasing
                                                                 )
                                                             )
@@ -1164,7 +1208,6 @@ fun RelayDoAppShell(
                                                 onUpdateAppearance { it.copy(themeMode = nextMode) }
                                                 viewModel.emitMessage("Switched to ${nextMode.label} theme")
                                             },
-                                            isCompacted = chromeState.isNavCompacted,
                                             modifier = Modifier.align(Alignment.BottomCenter)
                                         )
                                     } else {
@@ -1222,8 +1265,10 @@ fun RelayDoAppShell(
                     credentialManager = credentialManager,
                     scope = scope,
                     beforeSignOut = {
-                        viewModel.clearLocalRemindersOnSignOut()
-                        onBeforeSignOut()
+                        viewModel.awaitClearLocalRemindersOnSignOut()
+                        withContext(Dispatchers.Main) {
+                            onBeforeSignOut()
+                        }
                     }
                 )
             }

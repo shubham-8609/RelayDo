@@ -32,7 +32,7 @@ rules_version = '2';
 //   - inviteRevoked: bool (optional)
 //   - lastUsedInviteCode: string (optional, verified on join)
 //   - accentIndex: int (optional, 0..5)
-//   - totalTasksAssigned, totalTasksCompleted, totalTasksRefused, totalTasksDeleted: int (optional, >= 0)
+//   - totalTasksAssigned, totalTasksCompleted, totalTasksRefused, totalTasksDeleted: int (optional, >= 0, Action 6 allows unchanged or +1 only)
 //   - lastActivityAt: timestamp|null (optional, <= request.time)
 //   - lastActivitySummary: string|null (optional, <= 160 chars)
 //   - createdAt: timestamp (required, immutable, <= request.time)
@@ -51,23 +51,25 @@ rules_version = '2';
 // Collection: tasks
 // Document ID: {taskId}
 // Fields:
-//   - groupId, groupName, assignerId, assignerName: (required, immutable)
-//   - assigneeId, assigneeName: (required, mutable by assigner via edit/reassign)
+//   - groupId, groupName, assignerId, assignerName: (required, immutable; names verified vs group doc on create)
+//   - assigneeId, assigneeName: (required, mutable by assigner via edit/reassign; name verified vs group doc on create)
 //   - title (1..120), description (<= 500), importance, category, cadence, dueAt,
 //     allowRefusal, persistentOverdueEnabled, overdueIntervalMinutes (1..1440),
 //     overdueNudgeMessage (<= 160): (required)
 //   - originalDueAt: timestamp|null (optional, immutable)
 //   - notifyImmediately: bool (optional)
-//   - status: 'PENDING' | 'RESCHEDULE_PROPOSED' | 'REFUSED' | 'COMPLETED' (required)
+//   - status: 'PENDING' | 'RESCHEDULE_PROPOSED' | 'REFUSED' | 'COMPLETED' (required; REFUSED->PENDING requires reassignedAt == request.time)
 //   - firstOpenedAt: timestamp|null (optional, set once by assignee; cleared only on reassign)
 //   - refusedAt, refusalReason, proposedDueAt, proposedReason, lastRescheduleProposedAt,
 //     lastRescheduleResolvedAt, completedAt, completionDeltaMinutes, responseTimeMinutes,
-//     lastNudgeAt, reassignedAt, nudgeCount, rescheduleCount, reassignmentCount
+//     lastNudgeAt (Action 5 enforces 60s cooldown & == request.time), reassignedAt,
+//     nudgeCount (0 on create, +1 per nudge), rescheduleCount (0 on create, +1 up to max 2),
+//     reassignmentCount (0 on create, monotonic non-decreasing)
 //   - deleted: bool (optional; once true, document is terminally locked; hard delete disabled)
 //   - deletedAt, deletedByUid, deletedByName
 //   - createdAt: timestamp (required, immutable), updatedAt: timestamp (required)
 //
-// Subcollection: tasks/{taskId}/events/{eventId} (append-only immutable timeline)
+// Subcollection: tasks/{taskId}/events/{eventId} (append-only immutable timeline; eventType restricted by actor role)
 // Fields:
 //   - taskId, groupId, eventType ('CREATED'|'OPENED'|'NUDGED'|'RESCHEDULE_PROPOSED'|
 //     'RESCHEDULE_APPROVED'|'RESCHEDULE_DECLINED'|'REASSIGNED'|'EDITED'|'COMPLETED'|
@@ -78,8 +80,9 @@ rules_version = '2';
 // Collection: activity
 // Document ID: {eventId}
 // Fields:
-//   - recipientUid, actorUid, actorName, groupId, groupName, taskId, taskTitle,
-//     importance?, notifyImmediately?, eventType ('TASK_ASSIGNED'|'TASK_COMPLETED'|
+//   - recipientUid (!= actorUid on create), actorUid, actorName, groupId, groupName,
+//     taskId ('' or groupId for GROUP_JOINED/MEMBER_LEFT; existing task in groupId for task events),
+//     taskTitle, importance?, notifyImmediately?, eventType ('TASK_ASSIGNED'|'TASK_COMPLETED'|
 //     'TASK_REFUSED'|'RESCHEDULE_PROPOSED'|'RESCHEDULE_APPROVED'|'RESCHEDULE_DECLINED'|
 //     'MANUAL_NUDGE'|'TASK_DELETED'|'TASK_REASSIGNED'|'TASK_EDITED'|'GROUP_JOINED'|
 //     'MEMBER_LEFT'), message (1..240), read (bool), readAt?, createdAt
@@ -215,9 +218,9 @@ service cloud.firestore {
              data.overdueIntervalMinutes is int && data.overdueIntervalMinutes >= 1 && data.overdueIntervalMinutes <= 1440 &&
              data.overdueNudgeMessage is string && data.overdueNudgeMessage.size() <= 160 &&
              data.status == 'PENDING' &&
-             isOptionalNonNegativeInt(data, 'nudgeCount') &&
-             isOptionalNonNegativeInt(data, 'rescheduleCount') &&
-             isOptionalNonNegativeInt(data, 'reassignmentCount') &&
+             (!('nudgeCount' in data) || (data.nudgeCount is int && data.nudgeCount == 0)) &&
+             (!('rescheduleCount' in data) || (data.rescheduleCount is int && data.rescheduleCount == 0)) &&
+             (!('reassignmentCount' in data) || (data.reassignmentCount is int && data.reassignmentCount == 0)) &&
              (!('deleted' in data) || data.deleted == false) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -254,7 +257,21 @@ service cloud.firestore {
              (parentTask.assignerId in data.participantUids) &&
              (parentTask.assigneeId in data.participantUids) &&
              (data.eventType in ['REASSIGNED', 'EDITED'] ||
-              data.participantUids.hasOnly([parentTask.assignerId, parentTask.assigneeId]));
+              data.participantUids.hasOnly([parentTask.assignerId, parentTask.assigneeId])) &&
+             (
+               (data.eventType in ['CREATED', 'NUDGED', 'RESCHEDULE_APPROVED', 'RESCHEDULE_DECLINED', 'REASSIGNED', 'EDITED'] &&
+                request.auth.uid == parentTask.assignerId) ||
+               (data.eventType in ['OPENED', 'RESCHEDULE_PROPOSED', 'COMPLETED', 'REFUSED'] &&
+                request.auth.uid == parentTask.assigneeId) ||
+               (data.eventType == 'SOFT_DELETED' &&
+                (request.auth.uid == parentTask.assignerId || request.auth.uid == parentTask.assigneeId) &&
+                parentTask.get('deleted', false) == true &&
+                parentTask.get('deletedByUid', '') == request.auth.uid)
+             );
+    }
+
+    function isGroupScopedActivityType(eventType) {
+      return eventType in ['GROUP_JOINED', 'MEMBER_LEFT'];
     }
 
     function isValidActivityEvent(data) {
@@ -263,20 +280,47 @@ service cloud.firestore {
              isValidDisplayName(data.actorName) &&
              isValidId(data.groupId) &&
              isValidGroupName(data.groupName) &&
-             isValidId(data.taskId) &&
-             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
-             (!('importance' in data) || data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT']) &&
-             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
              data.eventType in [
                'TASK_ASSIGNED', 'TASK_COMPLETED', 'TASK_REFUSED',
                'RESCHEDULE_PROPOSED', 'RESCHEDULE_APPROVED', 'RESCHEDULE_DECLINED',
                'MANUAL_NUDGE', 'TASK_DELETED', 'TASK_REASSIGNED', 'TASK_EDITED',
                'GROUP_JOINED', 'MEMBER_LEFT'
              ] &&
+             ((isGroupScopedActivityType(data.eventType) &&
+               data.taskId is string &&
+               (data.taskId == '' || data.taskId == data.groupId)) ||
+              (!isGroupScopedActivityType(data.eventType) && isValidId(data.taskId))) &&
+             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
+             (!('importance' in data) || data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT']) &&
+             (!('notifyImmediately' in data) || data.notifyImmediately is bool) &&
              data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
              data.read is bool &&
              isOptionalValidTimestamp(data, 'readAt') &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function matchesActivityTaskDoc(data) {
+      let task = getAfter(/databases/$(database)/documents/tasks/$(data.taskId)).data;
+      return task.groupId == data.groupId &&
+             (
+               (data.eventType in [
+                  'TASK_ASSIGNED', 'TASK_EDITED', 'TASK_REASSIGNED',
+                  'RESCHEDULE_APPROVED', 'RESCHEDULE_DECLINED',
+                  'MANUAL_NUDGE', 'TASK_DELETED'
+                ] &&
+                data.actorUid == task.assignerId &&
+                data.recipientUid == task.assigneeId) ||
+               (data.eventType in ['TASK_COMPLETED', 'TASK_REFUSED', 'RESCHEDULE_PROPOSED'] &&
+                data.actorUid == task.assigneeId &&
+                data.recipientUid == task.assignerId)
+             );
+    }
+
+    function isValidActivityTaskRef(data) {
+      return isGroupScopedActivityType(data.eventType) ||
+             (isValidId(data.taskId) &&
+              existsAfter(/databases/$(database)/documents/tasks/$(data.taskId)) &&
+              matchesActivityTaskDoc(data));
     }
 
     function isActivityParticipant(groupId, uid) {
@@ -308,6 +352,25 @@ service cloud.firestore {
       return members.size() >= 2 &&
              (assignerUid in members) &&
              (assigneeUid in members);
+    }
+
+    function matchesTaskGroupIntegrity(groupId, assignerUid, assigneeUid, data) {
+      let grp = get(/databases/$(database)/documents/groups/$(groupId)).data;
+      let memberNames = grp.get('memberNames', {});
+      return grp.memberUids.size() >= 2 &&
+             (assignerUid in grp.memberUids) &&
+             (assigneeUid in grp.memberUids) &&
+             (!('name' in grp) || !(grp.name is string) || data.groupName == grp.name) &&
+             (!(assignerUid in memberNames) || !(memberNames[assignerUid] is string) || data.assignerName == memberNames[assignerUid]) &&
+             (!(assigneeUid in memberNames) || !(memberNames[assigneeUid] is string) || data.assigneeName == memberNames[assigneeUid]);
+    }
+
+    function isCounterUnchangedOrIncOne(prev, data, changed, field) {
+      return !changed.hasAny([field]) ||
+             ((field in data) &&
+              data[field] is int &&
+              prev.get(field, 0) is int &&
+              data[field] == prev.get(field, 0) + 1);
     }
 
     // --- Group Update Branch Helpers (compact expression budget) ---
@@ -394,10 +457,10 @@ service cloud.firestore {
                    'totalTasksAssigned', 'totalTasksCompleted', 'totalTasksRefused', 'totalTasksDeleted',
                    'lastActivityAt', 'lastActivitySummary', 'updatedAt'
                  ]) &&
-                 isOptionalNonNegativeInt(data, 'totalTasksAssigned') &&
-                 isOptionalNonNegativeInt(data, 'totalTasksCompleted') &&
-                 isOptionalNonNegativeInt(data, 'totalTasksRefused') &&
-                 isOptionalNonNegativeInt(data, 'totalTasksDeleted') &&
+                 isCounterUnchangedOrIncOne(prev, data, changed, 'totalTasksAssigned') &&
+                 isCounterUnchangedOrIncOne(prev, data, changed, 'totalTasksCompleted') &&
+                 isCounterUnchangedOrIncOne(prev, data, changed, 'totalTasksRefused') &&
+                 isCounterUnchangedOrIncOne(prev, data, changed, 'totalTasksDeleted') &&
                  isOptionalValidTimestamp(data, 'lastActivityAt') &&
                  (!('lastActivitySummary' in data) || isValidSummary(data.lastActivitySummary))
                )
@@ -438,15 +501,19 @@ service cloud.firestore {
                   (data.responseTimeMinutes is int && data.responseTimeMinutes >= 0 && data.responseTimeMinutes <= 525600)) &&
                  changed.hasOnly(['status', 'refusedAt', 'refusalReason', 'responseTimeMinutes', 'updatedAt'])
                ) ||
-               // Action 3: Suggest new due time (only if allowRefusal == true)
+               // Action 3: Suggest new due time (only if allowRefusal == true; max 2 proposals)
                (
                  data.status == 'RESCHEDULE_PROPOSED' &&
                  prev.allowRefusal == true &&
+                 prev.get('rescheduleCount', 0) is int &&
+                 prev.get('rescheduleCount', 0) < 2 &&
+                 ('rescheduleCount' in data) &&
+                 data.rescheduleCount is int &&
+                 data.rescheduleCount == prev.get('rescheduleCount', 0) + 1 &&
                  ('proposedDueAt' in data) &&
                  data.proposedDueAt is timestamp &&
                  (!('proposedReason' in data) || isValidNote(data.proposedReason)) &&
                  isOptionalValidTimestamp(data, 'lastRescheduleProposedAt') &&
-                 isOptionalNonNegativeInt(data, 'rescheduleCount') &&
                  (!('responseTimeMinutes' in data) || data.responseTimeMinutes == null ||
                   (data.responseTimeMinutes is int && data.responseTimeMinutes >= 0 && data.responseTimeMinutes <= 525600)) &&
                  changed.hasOnly([
@@ -466,24 +533,36 @@ service cloud.firestore {
                  data.status == 'PENDING' &&
                  ('lastRescheduleResolvedAt' in data || !('proposedDueAt' in data) || data.proposedDueAt == null) &&
                  data.dueAt is timestamp &&
+                 (data.dueAt == prev.dueAt ||
+                  (prev.get('proposedDueAt', null) is timestamp && data.dueAt == prev.proposedDueAt)) &&
                  (!('proposedDueAt' in data) || data.proposedDueAt == null) &&
                  (!('proposedReason' in data) || data.proposedReason == null) &&
                  isOptionalValidTimestamp(data, 'lastRescheduleResolvedAt') &&
                  changed.hasOnly(['status', 'dueAt', 'proposedDueAt', 'proposedReason', 'lastRescheduleResolvedAt', 'updatedAt'])
                ) ||
-               // Action 5: Send an immediate manual overdue nudge
+               // Action 5: Send an immediate manual overdue nudge (60s server-enforced cooldown)
                (
                  prev.status in ['PENDING', 'RESCHEDULE_PROPOSED'] &&
                  data.status == prev.status &&
                  ('lastNudgeAt' in data) &&
-                 isValidTimestamp(data.lastNudgeAt) &&
-                 isOptionalNonNegativeInt(data, 'nudgeCount') &&
+                 data.lastNudgeAt == request.time &&
+                 (!(prev.get('lastNudgeAt', null) is timestamp) ||
+                  request.time >= prev.lastNudgeAt + duration.value(60, 's')) &&
+                 (!changed.hasAny(['nudgeCount']) ||
+                  (data.nudgeCount is int &&
+                   prev.get('nudgeCount', 0) is int &&
+                   data.nudgeCount == prev.get('nudgeCount', 0) + 1)) &&
                  changed.hasOnly(['lastNudgeAt', 'nudgeCount', 'updatedAt'])
                ) ||
                // Action 6: Edit or reassign a non-completed task
+               // (REFUSED -> PENDING requires a fresh server-timestamped reassignment)
                (
                  prev.status != 'COMPLETED' &&
                  data.status == 'PENDING' &&
+                 (prev.status != 'REFUSED' ||
+                  (changed.hasAny(['reassignedAt']) &&
+                   ('reassignedAt' in data) &&
+                   data.reassignedAt == request.time)) &&
                  data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
                  data.description is string && data.description.size() <= 500 &&
                  data.importance in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
@@ -684,10 +763,11 @@ service cloud.firestore {
                        ]) &&
                        isValidSharedTaskCreate(request.resource.data) &&
                        exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId)) &&
-                       canAssignTaskToMember(
+                       matchesTaskGroupIntegrity(
                          request.resource.data.groupId,
                          request.auth.uid,
-                         request.resource.data.assigneeId
+                         request.resource.data.assigneeId,
+                         request.resource.data
                        );
 
       allow update: if isSignedIn() && isValidId(taskId) && canUpdateTask();
@@ -734,6 +814,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(eventId) &&
                        request.resource.data.actorUid == request.auth.uid &&
+                       request.resource.data.recipientUid != request.auth.uid &&
                        request.resource.data.read == false &&
                        request.resource.data.keys().hasAll([
                          'recipientUid', 'actorUid', 'actorName', 'groupId', 'groupName',
@@ -746,7 +827,8 @@ service cloud.firestore {
                        ]) &&
                        isValidActivityEvent(request.resource.data) &&
                        isActivityParticipant(request.resource.data.groupId, request.auth.uid) &&
-                       isActivityParticipant(request.resource.data.groupId, request.resource.data.recipientUid);
+                       isActivityParticipant(request.resource.data.groupId, request.resource.data.recipientUid) &&
+                       isValidActivityTaskRef(request.resource.data);
 
       allow update: if isSignedIn() &&
                        isValidId(eventId) &&

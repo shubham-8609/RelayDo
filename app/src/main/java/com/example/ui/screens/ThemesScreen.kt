@@ -35,14 +35,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.BorderOuter
@@ -54,13 +54,11 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RoundedCorner
 import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerticalSplit
-import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -105,6 +103,7 @@ import com.example.ui.components.RelayIconBadge
 import com.example.ui.components.RelayIconButton
 import com.example.ui.components.RelayPopupMenu
 import com.example.ui.components.RelayPredictiveBackContainer
+import com.example.ui.components.RelaySearchHighlightBox
 import com.example.ui.components.RelaySectionEyebrow
 import com.example.ui.components.RelaySegmentedBar
 import com.example.ui.components.RelaySolidCard
@@ -112,16 +111,11 @@ import com.example.ui.components.RelaySwitch
 import com.example.ui.theme.AppAppearanceState
 import com.example.ui.theme.CardCornerStyle
 import com.example.ui.theme.ColorPreset
-import com.example.ui.theme.ColorSpec
 import com.example.ui.theme.ColorStyle
-import com.example.ui.theme.LocalAppAppearance
 import com.example.ui.theme.RelayTypeTokens
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
-
-
-private const val DEFAULT_TAB_ANIMATION_MS = 420
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -129,24 +123,55 @@ fun ThemesScreen(
     appearance: AppAppearanceState,
     onUpdateAppearance: ((AppAppearanceState) -> AppAppearanceState) -> Unit,
     initialExpandSection: String? = null,
+    initialHighlightOption: String? = null,
     onBack: () -> Unit
 ) {
     val adaptive = LocalAdaptiveLayout.current
     var showStyleMenu by remember { mutableStateOf(false) }
-    var showSpecMenu by remember { mutableStateOf(false) }
 
     var showSizeAndFonts by rememberSaveable(initialExpandSection) { mutableStateOf(initialExpandSection == "size") }
     var showNavigationSection by rememberSaveable(initialExpandSection) { mutableStateOf(initialExpandSection == "navigation") }
     var showVisualStyleSection by rememberSaveable(initialExpandSection) { mutableStateOf(initialExpandSection == "style") }
     var showLiquidSection by rememberSaveable(initialExpandSection) { mutableStateOf(initialExpandSection == "liquid") }
-    var highlightedSection by remember(initialExpandSection) { mutableStateOf(initialExpandSection) }
+    var highlightedOption by remember(initialExpandSection, initialHighlightOption) {
+        mutableStateOf(initialHighlightOption)
+    }
 
-    LaunchedEffect(initialExpandSection) {
-        if (initialExpandSection != null) {
-            delay(1650L)
-            if (highlightedSection == initialExpandSection) {
-                highlightedSection = null
-            }
+    val oledReq = remember { BringIntoViewRequester() }
+    val fontScaleReq = remember { BringIntoViewRequester() }
+    val systemFontsReq = remember { BringIntoViewRequester() }
+    val swipeTabsReq = remember { BringIntoViewRequester() }
+    val topBarHistoryReq = remember { BringIntoViewRequester() }
+    val colorStyleReq = remember { BringIntoViewRequester() }
+    val cardStyleReq = remember { BringIntoViewRequester() }
+    val cardBordersReq = remember { BringIntoViewRequester() }
+    val importanceBarReq = remember { BringIntoViewRequester() }
+    val compactCardsReq = remember { BringIntoViewRequester() }
+    val illustrationsReq = remember { BringIntoViewRequester() }
+    val floatingNavReq = remember { BringIntoViewRequester() }
+    val liquidGlassReq = remember { BringIntoViewRequester() }
+
+    LaunchedEffect(initialExpandSection, initialHighlightOption) {
+        val target = initialHighlightOption ?: return@LaunchedEffect
+        delay(if (initialExpandSection != null) 280L else 120L)
+        when (target) {
+            "oled_black" -> oledReq.bringIntoView()
+            "font_scale" -> fontScaleReq.bringIntoView()
+            "system_fonts" -> systemFontsReq.bringIntoView()
+            "swipe_tabs" -> swipeTabsReq.bringIntoView()
+            "topbar_history" -> topBarHistoryReq.bringIntoView()
+            "color_style" -> colorStyleReq.bringIntoView()
+            "card_style" -> cardStyleReq.bringIntoView()
+            "card_borders" -> cardBordersReq.bringIntoView()
+            "importance_bar" -> importanceBarReq.bringIntoView()
+            "compact_cards" -> compactCardsReq.bringIntoView()
+            "illustrations" -> illustrationsReq.bringIntoView()
+            "floating_nav" -> floatingNavReq.bringIntoView()
+            "liquid_glass" -> liquidGlassReq.bringIntoView()
+        }
+        delay(1650L)
+        if (highlightedOption == target) {
+            highlightedOption = null
         }
     }
 
@@ -234,16 +259,23 @@ fun ThemesScreen(
                                     .weight(1f)
                                     .testTag("theme_mode_dark")
                             )
-                            ThemeModeSegment(
-                                mode = ThemeMode.AMOLED,
-                                selected = appearance.themeMode == ThemeMode.AMOLED,
-                                icon = Icons.Outlined.Contrast,
-                                badgeLabel = "AMOLED",
-                                onClick = { onUpdateAppearance { it.copy(themeMode = ThemeMode.AMOLED) } },
+                            RelaySearchHighlightBox(
+                                highlighted = highlightedOption == "oled_black",
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("theme_mode_amoled")
-                            )
+                                    .bringIntoViewRequester(oledReq)
+                            ) {
+                                ThemeModeSegment(
+                                    mode = ThemeMode.AMOLED,
+                                    selected = appearance.themeMode == ThemeMode.AMOLED,
+                                    icon = Icons.Outlined.Contrast,
+                                    badgeLabel = "AMOLED",
+                                    onClick = { onUpdateAppearance { it.copy(themeMode = ThemeMode.AMOLED) } },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("theme_mode_amoled")
+                                )
+                            }
                         }
 
                         LazyRow(
@@ -270,37 +302,41 @@ fun ThemesScreen(
                         summary = "${(appearance.interfaceScale * 100).roundToInt()}% UI • ${(appearance.textScale * 100).roundToInt()}% text" +
                             if (appearance.useSystemFonts) " • System font" else "",
                         expanded = showSizeAndFonts,
-                        highlighted = highlightedSection == "size",
                         onToggle = { showSizeAndFonts = !showSizeAndFonts },
                         testTag = "section_size_typography"
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "font_scale",
+                            modifier = Modifier.bringIntoViewRequester(fontScaleReq)
                         ) {
-                            RelayChunkyPillSlider(
-                                label = "Interface scale",
-                                value = appearance.interfaceScale,
-                                valueRange = 0.90f..1.05f,
-                                stepSize = 0.05f,
-                                valueLabel = "${(appearance.interfaceScale * 100).roundToInt()}%",
-                                onValueChange = { snapped ->
-                                    onUpdateAppearance { it.copy(interfaceScale = snapped) }
-                                },
-                                modifier = Modifier.testTag("interface_scale_slider")
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                RelayChunkyPillSlider(
+                                    label = "Interface scale",
+                                    value = appearance.interfaceScale,
+                                    valueRange = 0.90f..1.05f,
+                                    stepSize = 0.05f,
+                                    valueLabel = "${(appearance.interfaceScale * 100).roundToInt()}%",
+                                    onValueChange = { snapped ->
+                                        onUpdateAppearance { it.copy(interfaceScale = snapped) }
+                                    },
+                                    modifier = Modifier.testTag("interface_scale_slider")
+                                )
 
-                            RelayChunkyPillSlider(
-                                label = "Text size",
-                                value = appearance.textScale,
-                                valueRange = 0.85f..1.20f,
-                                stepSize = 0.05f,
-                                valueLabel = "${(appearance.textScale * 100).roundToInt()}%",
-                                onValueChange = { snapped ->
-                                    onUpdateAppearance { it.copy(textScale = snapped) }
-                                },
-                                modifier = Modifier.testTag("text_size_slider")
-                            )
+                                RelayChunkyPillSlider(
+                                    label = "Text size",
+                                    value = appearance.textScale,
+                                    valueRange = 0.85f..1.20f,
+                                    stepSize = 0.05f,
+                                    valueLabel = "${(appearance.textScale * 100).roundToInt()}%",
+                                    onValueChange = { snapped ->
+                                        onUpdateAppearance { it.copy(textScale = snapped) }
+                                    },
+                                    modifier = Modifier.testTag("text_size_slider")
+                                )
+                            }
                         }
 
                         RelayCardDivider()
@@ -308,157 +344,97 @@ fun ThemesScreen(
                         val toggleSystemFonts: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(useSystemFonts = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.TextFields,
-                            title = "Use System Fonts",
-                            subtitle = if (appearance.useSystemFonts) {
-                                "Follows your device default system font"
-                            } else {
-                                "Uses RelayDo curated sans & mono typography"
-                            },
-                            iconTint = MaterialTheme.colorScheme.secondary,
-                            onClick = { toggleSystemFonts(!appearance.useSystemFonts) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.useSystemFonts,
-                                    onCheckedChange = toggleSystemFonts,
-                                    modifier = Modifier.testTag("system_fonts_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "system_fonts",
+                            modifier = Modifier.bringIntoViewRequester(systemFontsReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.TextFields,
+                                title = "Use System Fonts",
+                                subtitle = if (appearance.useSystemFonts) {
+                                    "Follows your device default system font"
+                                } else {
+                                    "Uses RelayDo curated sans & mono typography"
+                                },
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                onClick = { toggleSystemFonts(!appearance.useSystemFonts) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.useSystemFonts,
+                                        onCheckedChange = toggleSystemFonts,
+                                        modifier = Modifier.testTag("system_fonts_switch")
+                                    )
+                                }
+                            )
+                        }
                     }
 
-                    // 5. COLLAPSED BY DEFAULT — Navigation, Tabs & Animation Speed
+                    // 5. COLLAPSED BY DEFAULT — Navigation & Gestures
                     CollapsibleSettingsCard(
-                        icon = Icons.Outlined.Animation,
+                        icon = Icons.Outlined.Swipe,
                         iconTint = MaterialTheme.colorScheme.secondary,
                         title = "Navigation & Gestures",
-                        summary = "${appearance.tabAnimationDurationMs} ms tab transition" +
-                            if (appearance.swipeTabsEnabled) " • Swipe tabs on" else " • Swipe off",
+                        summary = (if (appearance.swipeTabsEnabled) "Swipe tabs on" else "Swipe off") +
+                            if (appearance.showTopBarHistoryButton) " • History in bar" else " • History hidden",
                         expanded = showNavigationSection,
-                        highlighted = highlightedSection == "navigation",
                         onToggle = { showNavigationSection = !showNavigationSection },
                         testTag = "section_navigation"
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                RelayIconBadge(
-                                    icon = Icons.Outlined.Animation,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Column {
-                                    Text(
-                                        text = "Tab Switch Animation Speed",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Controls transition duration when switching navigation tabs",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            RelayChunkyPillSlider(
-                                label = "Duration",
-                                value = appearance.tabAnimationDurationMs.toFloat(),
-                                valueRange = 150f..800f,
-                                stepSize = 10f,
-                                valueLabel = "${appearance.tabAnimationDurationMs} ms",
-                                onValueChange = { snapped ->
-                                    onUpdateAppearance {
-                                        it.copy(tabAnimationDurationMs = snapped.roundToInt().coerceIn(150, 800))
-                                    }
-                                },
-                                showDefaultButton = true,
-                                isAtDefault = appearance.tabAnimationDurationMs == DEFAULT_TAB_ANIMATION_MS,
-                                onResetDefault = {
-                                    onUpdateAppearance { it.copy(tabAnimationDurationMs = DEFAULT_TAB_ANIMATION_MS) }
-                                },
-                                defaultButtonTestTag = "tab_animation_reset_button",
-                                modifier = Modifier.testTag("tab_animation_duration_slider")
-                            )
-                        }
-
-                        RelayCardDivider()
-
                         val toggleSwipeTabs: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(swipeTabsEnabled = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.Swipe,
-                            title = "Swipe Between Tabs",
-                            subtitle = if (appearance.swipeTabsEnabled) {
-                                "Slide horizontally on free space or Sent cards to switch tabs"
-                            } else {
-                                "Off — switch tabs only from the navigation bar"
-                            },
-                            iconTint = MaterialTheme.colorScheme.tertiary,
-                            onClick = { toggleSwipeTabs(!appearance.swipeTabsEnabled) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.swipeTabsEnabled,
-                                    onCheckedChange = toggleSwipeTabs,
-                                    modifier = Modifier.testTag("swipe_tabs_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "swipe_tabs",
+                            modifier = Modifier.bringIntoViewRequester(swipeTabsReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.Swipe,
+                                title = "Swipe Between Tabs",
+                                subtitle = if (appearance.swipeTabsEnabled) {
+                                    "Slide horizontally on free space or Sent cards to switch tabs"
+                                } else {
+                                    "Off — switch tabs only from the navigation bar"
+                                },
+                                iconTint = MaterialTheme.colorScheme.tertiary,
+                                onClick = { toggleSwipeTabs(!appearance.swipeTabsEnabled) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.swipeTabsEnabled,
+                                        onCheckedChange = toggleSwipeTabs,
+                                        modifier = Modifier.testTag("swipe_tabs_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         RelayCardDivider()
 
                         val toggleTopBarHistory: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(showTopBarHistoryButton = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.History,
-                            title = "History Button in Top Bar",
-                            subtitle = if (appearance.showTopBarHistoryButton) {
-                                "Shown in toolbar (also accessible inside Profile)"
-                            } else {
-                                "Hidden from toolbar — open Task History via Profile"
-                            },
-                            iconTint = MaterialTheme.colorScheme.secondary,
-                            onClick = { toggleTopBarHistory(!appearance.showTopBarHistoryButton) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.showTopBarHistoryButton,
-                                    onCheckedChange = toggleTopBarHistory,
-                                    modifier = Modifier.testTag("topbar_history_switch")
-                                )
-                            }
-                        )
-
-                        RelayCardDivider()
-
-                        val toggleShowNavLabels: (Boolean) -> Unit = { enabled ->
-                            onUpdateAppearance { it.copy(showNavLabels = enabled) }
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "topbar_history",
+                            modifier = Modifier.bringIntoViewRequester(topBarHistoryReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.History,
+                                title = "History Button in Top Bar",
+                                subtitle = if (appearance.showTopBarHistoryButton) {
+                                    "Shown in toolbar (also accessible inside Profile)"
+                                } else {
+                                    "Hidden from toolbar — open Task History via Profile"
+                                },
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                onClick = { toggleTopBarHistory(!appearance.showTopBarHistoryButton) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.showTopBarHistoryButton,
+                                        onCheckedChange = toggleTopBarHistory,
+                                        modifier = Modifier.testTag("topbar_history_switch")
+                                    )
+                                }
+                            )
                         }
-                        RelayGroupedRow(
-                            icon = Icons.AutoMirrored.Outlined.Label,
-                            title = "Show Navigation Labels",
-                            subtitle = if (appearance.showNavLabels) {
-                                "Icon and tab label visible inside navigation"
-                            } else {
-                                "Compact icon-only navigation capsule"
-                            },
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            onClick = { toggleShowNavLabels(!appearance.showNavLabels) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.showNavLabels,
-                                    onCheckedChange = toggleShowNavLabels,
-                                    modifier = Modifier.testTag("show_nav_labels_switch")
-                                )
-                            }
-                        )
                     }
 
                     // 6. COLLAPSED BY DEFAULT — Visual Style & Cards (Material 3 Expressive)
@@ -468,131 +444,97 @@ fun ThemesScreen(
                         title = "Visual Style & Cards",
                         summary = "${appearance.colorStyle.label} • ${appearance.cardCornerStyle.label}",
                         expanded = showVisualStyleSection,
-                        highlighted = highlightedSection == "style",
                         onToggle = { showVisualStyleSection = !showVisualStyleSection },
                         testTag = "section_visual_style"
                     ) {
-                        Box {
-                            RelayGroupedRow(
-                                icon = Icons.Outlined.Palette,
-                                title = "Color style",
-                                subtitle = appearance.colorStyle.subtitle,
-                                iconTint = MaterialTheme.colorScheme.primary,
-                                trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = appearance.colorStyle.label,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.UnfoldMore,
-                                            contentDescription = "Choose color style",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                },
-                                onClick = { showStyleMenu = true },
-                                modifier = Modifier.testTag("color_style_row")
-                            )
-
-                            RelayPopupMenu(
-                                expanded = showStyleMenu,
-                                items = ColorStyle.entries,
-                                selectedItem = appearance.colorStyle,
-                                labelOf = { it.label },
-                                onSelect = { style ->
-                                    onUpdateAppearance { it.copy(colorStyle = style) }
-                                },
-                                onDismissRequest = { showStyleMenu = false },
-                                minWidth = 228.dp,
-                                modifier = Modifier.testTag("color_style_dropdown")
-                            )
-                        }
-
-                        RelayCardDivider()
-
-                        Box {
-                            RelayGroupedRow(
-                                icon = Icons.Outlined.Contrast,
-                                title = "Color spec",
-                                subtitle = appearance.colorSpec.description,
-                                iconTint = MaterialTheme.colorScheme.secondary,
-                                trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = appearance.colorSpec.label,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.UnfoldMore,
-                                            contentDescription = "Choose color spec",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                },
-                                onClick = { showSpecMenu = true },
-                                modifier = Modifier.testTag("color_spec_row")
-                            )
-
-                            RelayPopupMenu(
-                                expanded = showSpecMenu,
-                                items = ColorSpec.entries,
-                                selectedItem = appearance.colorSpec,
-                                labelOf = { it.label },
-                                onSelect = { spec ->
-                                    onUpdateAppearance { it.copy(colorSpec = spec) }
-                                },
-                                onDismissRequest = { showSpecMenu = false },
-                                minWidth = 210.dp
-                            )
-                        }
-
-                        RelayCardDivider()
-
-                        Column(
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "color_style",
+                            modifier = Modifier.bringIntoViewRequester(colorStyleReq)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                RelayIconBadge(
-                                    icon = Icons.Outlined.RoundedCorner,
-                                    tint = MaterialTheme.colorScheme.primary
+                            Box {
+                                RelayGroupedRow(
+                                    icon = Icons.Outlined.Palette,
+                                    title = "Color style",
+                                    subtitle = appearance.colorStyle.subtitle,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    trailing = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = appearance.colorStyle.label,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.UnfoldMore,
+                                                contentDescription = "Choose color style",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    onClick = { showStyleMenu = true },
+                                    modifier = Modifier.testTag("color_style_row")
                                 )
-                                Column {
-                                    Text(
-                                        text = "Card Corner Shape",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Adjust corner curvature across cards and panels",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+
+                                RelayPopupMenu(
+                                    expanded = showStyleMenu,
+                                    items = ColorStyle.entries,
+                                    selectedItem = appearance.colorStyle,
+                                    labelOf = { it.label },
+                                    onSelect = { style ->
+                                        onUpdateAppearance { it.copy(colorStyle = style) }
+                                    },
+                                    onDismissRequest = { showStyleMenu = false },
+                                    minWidth = 228.dp,
+                                    modifier = Modifier.testTag("color_style_dropdown")
+                                )
                             }
-                            RelaySegmentedBar(
-                                options = CardCornerStyle.entries,
-                                selected = appearance.cardCornerStyle,
-                                labelOf = { it.label },
-                                onSelect = { style ->
-                                    onUpdateAppearance { it.copy(cardCornerStyle = style) }
-                                },
-                                modifier = Modifier.testTag("card_corner_style_bar")
-                            )
+                        }
+
+                        RelayCardDivider()
+
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "card_style",
+                            modifier = Modifier.bringIntoViewRequester(cardStyleReq)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    RelayIconBadge(
+                                        icon = Icons.Outlined.RoundedCorner,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Card Corner Shape",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Adjust corner curvature across cards and panels",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                RelaySegmentedBar(
+                                    options = CardCornerStyle.entries,
+                                    selected = appearance.cardCornerStyle,
+                                    labelOf = { it.label },
+                                    onSelect = { style ->
+                                        onUpdateAppearance { it.copy(cardCornerStyle = style) }
+                                    },
+                                    modifier = Modifier.testTag("card_corner_style_bar")
+                                )
+                            }
                         }
 
                         RelayCardDivider()
@@ -600,112 +542,112 @@ fun ThemesScreen(
                         val toggleCardBorders: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(showCardBorders = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.BorderOuter,
-                            title = "Crisp Hairline Borders",
-                            subtitle = if (appearance.showCardBorders) {
-                                "Subtle 0.8dp hairline borders outline cards"
-                            } else {
-                                "Borderless flat tonal cards"
-                            },
-                            iconTint = MaterialTheme.colorScheme.secondary,
-                            onClick = { toggleCardBorders(!appearance.showCardBorders) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.showCardBorders,
-                                    onCheckedChange = toggleCardBorders,
-                                    modifier = Modifier.testTag("card_borders_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "card_borders",
+                            modifier = Modifier.bringIntoViewRequester(cardBordersReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.BorderOuter,
+                                title = "Crisp Hairline Borders",
+                                subtitle = if (appearance.showCardBorders) {
+                                    "Subtle 0.8dp hairline borders outline cards"
+                                } else {
+                                    "Borderless flat tonal cards"
+                                },
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                onClick = { toggleCardBorders(!appearance.showCardBorders) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.showCardBorders,
+                                        onCheckedChange = toggleCardBorders,
+                                        modifier = Modifier.testTag("card_borders_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         RelayCardDivider()
 
                         val toggleImportanceBar: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(showImportanceAccentBar = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.VerticalSplit,
-                            title = "Priority Accent Strip",
-                            subtitle = "Color-coded left bar on task cards for instant urgency scanning",
-                            iconTint = MaterialTheme.colorScheme.tertiary,
-                            onClick = { toggleImportanceBar(!appearance.showImportanceAccentBar) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.showImportanceAccentBar,
-                                    onCheckedChange = toggleImportanceBar,
-                                    modifier = Modifier.testTag("importance_bar_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "importance_bar",
+                            modifier = Modifier.bringIntoViewRequester(importanceBarReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.VerticalSplit,
+                                title = "Priority Accent Strip",
+                                subtitle = "Color-coded left bar on task cards for instant urgency scanning",
+                                iconTint = MaterialTheme.colorScheme.tertiary,
+                                onClick = { toggleImportanceBar(!appearance.showImportanceAccentBar) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.showImportanceAccentBar,
+                                        onCheckedChange = toggleImportanceBar,
+                                        modifier = Modifier.testTag("importance_bar_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         RelayCardDivider()
 
                         val toggleCompactCards: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(compactTaskCards = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.DensitySmall,
-                            title = "Compact Task Cards",
-                            subtitle = if (appearance.compactTaskCards) {
-                                "Tighter spacing to fit more tasks on screen"
-                            } else {
-                                "Comfortable breathing room between task cards"
-                            },
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            onClick = { toggleCompactCards(!appearance.compactTaskCards) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.compactTaskCards,
-                                    onCheckedChange = toggleCompactCards,
-                                    modifier = Modifier.testTag("compact_cards_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "compact_cards",
+                            modifier = Modifier.bringIntoViewRequester(compactCardsReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.DensitySmall,
+                                title = "Compact Task Cards",
+                                subtitle = if (appearance.compactTaskCards) {
+                                    "Tighter spacing to fit more tasks on screen"
+                                } else {
+                                    "Comfortable breathing room between task cards"
+                                },
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                onClick = { toggleCompactCards(!appearance.compactTaskCards) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.compactTaskCards,
+                                        onCheckedChange = toggleCompactCards,
+                                        modifier = Modifier.testTag("compact_cards_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         RelayCardDivider()
 
                         val toggleUseImages: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(useImagesEnabled = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.Image,
-                            title = "Use Illustrations",
-                            subtitle = if (appearance.useImagesEnabled) {
-                                "Theme-adaptive artwork shown on empty screens"
-                            } else {
-                                "Off — empty screens stay minimal without illustrations"
-                            },
-                            iconTint = MaterialTheme.colorScheme.secondary,
-                            onClick = { toggleUseImages(!appearance.useImagesEnabled) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.useImagesEnabled,
-                                    onCheckedChange = toggleUseImages,
-                                    modifier = Modifier.testTag("use_images_switch")
-                                )
-                            }
-                        )
-
-                        RelayCardDivider()
-
-                        val toggleHaptics: (Boolean) -> Unit = { enabled ->
-                            onUpdateAppearance { it.copy(hapticsEnabled = enabled) }
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "illustrations",
+                            modifier = Modifier.bringIntoViewRequester(illustrationsReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.Image,
+                                title = "Use Illustrations",
+                                subtitle = if (appearance.useImagesEnabled) {
+                                    "Theme-adaptive artwork shown on empty screens"
+                                } else {
+                                    "Off — empty screens stay minimal without illustrations"
+                                },
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                onClick = { toggleUseImages(!appearance.useImagesEnabled) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.useImagesEnabled,
+                                        onCheckedChange = toggleUseImages,
+                                        modifier = Modifier.testTag("use_images_switch")
+                                    )
+                                }
+                            )
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.Vibration,
-                            title = "Haptic Touch Feedback",
-                            subtitle = "Subtle tactile ticks when sliding navigation tabs or sliders",
-                            iconTint = MaterialTheme.colorScheme.tertiary,
-                            onClick = { toggleHaptics(!appearance.hapticsEnabled) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.hapticsEnabled,
-                                    onCheckedChange = toggleHaptics,
-                                    modifier = Modifier.testTag("haptics_switch")
-                                )
-                            }
-                        )
                     }
 
                     // 7. COLLAPSED BY DEFAULT — Liquid Glass & Advanced Experimental Effects
@@ -720,51 +662,60 @@ fun ThemesScreen(
                             else -> "Classic standard solid nav bar"
                         },
                         expanded = showLiquidSection,
-                        highlighted = highlightedSection == "liquid",
                         onToggle = { showLiquidSection = !showLiquidSection },
                         testTag = "section_liquid_glass"
                     ) {
                         val toggleGlassyNav: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(glassyNavBar = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.BlurOn,
-                            title = "Floating Glassy Nav Pill",
-                            subtitle = if (appearance.glassyNavBar) {
-                                "Translucent refracting pill — drag across tabs to scrub"
-                            } else {
-                                "Standard solid bottom bar without drag scrubbing"
-                            },
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            onClick = { toggleGlassyNav(!appearance.glassyNavBar) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.glassyNavBar,
-                                    onCheckedChange = toggleGlassyNav,
-                                    modifier = Modifier.testTag("glassy_nav_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "floating_nav",
+                            modifier = Modifier.bringIntoViewRequester(floatingNavReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.BlurOn,
+                                title = "Floating Glassy Nav Pill",
+                                subtitle = if (appearance.glassyNavBar) {
+                                    "Translucent refracting pill — drag across tabs to scrub"
+                                } else {
+                                    "Standard solid bottom bar without drag scrubbing"
+                                },
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                onClick = { toggleGlassyNav(!appearance.glassyNavBar) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.glassyNavBar,
+                                        onCheckedChange = toggleGlassyNav,
+                                        modifier = Modifier.testTag("glassy_nav_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         RelayCardDivider()
 
                         val toggleLiquidGlass: (Boolean) -> Unit = { enabled ->
                             onUpdateAppearance { it.copy(liquidGlassEnabled = enabled) }
                         }
-                        RelayGroupedRow(
-                            icon = Icons.Outlined.WaterDrop,
-                            title = "Liquid Glass Shader Chrome",
-                            subtitle = "Live GPU backdrop-refracting glass with SDF lens optics and Fresnel sheen.",
-                            iconTint = MaterialTheme.colorScheme.tertiary,
-                            onClick = { toggleLiquidGlass(!appearance.liquidGlassEnabled) },
-                            trailing = {
-                                RelaySwitch(
-                                    checked = appearance.liquidGlassEnabled,
-                                    onCheckedChange = toggleLiquidGlass,
-                                    modifier = Modifier.testTag("liquid_glass_switch")
-                                )
-                            }
-                        )
+                        RelaySearchHighlightBox(
+                            highlighted = highlightedOption == "liquid_glass",
+                            modifier = Modifier.bringIntoViewRequester(liquidGlassReq)
+                        ) {
+                            RelayGroupedRow(
+                                icon = Icons.Outlined.WaterDrop,
+                                title = "Liquid Glass Shader Chrome",
+                                subtitle = "Live GPU backdrop-refracting glass with SDF lens optics and Fresnel sheen.",
+                                iconTint = MaterialTheme.colorScheme.tertiary,
+                                onClick = { toggleLiquidGlass(!appearance.liquidGlassEnabled) },
+                                trailing = {
+                                    RelaySwitch(
+                                        checked = appearance.liquidGlassEnabled,
+                                        onCheckedChange = toggleLiquidGlass,
+                                        modifier = Modifier.testTag("liquid_glass_switch")
+                                    )
+                                }
+                            )
+                        }
 
                         AnimatedVisibility(
                             visible = appearance.liquidGlassEnabled || appearance.glassyNavBar,
@@ -806,7 +757,6 @@ private fun CollapsibleSettingsCard(
     title: String,
     summary: String,
     expanded: Boolean,
-    highlighted: Boolean = false,
     onToggle: () -> Unit,
     testTag: String,
     content: @Composable () -> Unit
@@ -816,21 +766,9 @@ private fun CollapsibleSettingsCard(
         animationSpec = tween(180),
         label = "collapseChevron_$testTag"
     )
-    val cardBg by animateColorAsState(
-        targetValue = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = tween(if (highlighted) 260 else 650),
-        label = "collapseBg_$testTag"
-    )
-    val cardBorder by animateColorAsState(
-        targetValue = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-        else MaterialTheme.colorScheme.outlineVariant,
-        animationSpec = tween(if (highlighted) 260 else 650),
-        label = "collapseBorder_$testTag"
-    )
     RelaySolidCard(
-        containerColor = cardBg,
-        borderColor = cardBorder,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
         modifier = Modifier.testTag(testTag)
     ) {
         Row(
@@ -880,7 +818,7 @@ private fun CollapsibleSettingsCard(
 }
 
 /**
- * Custom M3 Expressive Chunky Capsule Pill Slider with optional inline right-side Default reset button (~10% width).
+ * Custom M3 Expressive Chunky Capsule Pill Slider.
  */
 @Composable
 private fun RelayChunkyPillSlider(
@@ -890,13 +828,8 @@ private fun RelayChunkyPillSlider(
     stepSize: Float,
     valueLabel: String,
     onValueChange: (Float) -> Unit,
-    showDefaultButton: Boolean = false,
-    isAtDefault: Boolean = true,
-    onResetDefault: (() -> Unit)? = null,
-    defaultButtonTestTag: String = "",
     modifier: Modifier = Modifier
 ) {
-    val appearance = LocalAppAppearance.current
     val haptic = LocalHapticFeedback.current
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.01f)
@@ -913,9 +846,7 @@ private fun RelayChunkyPillSlider(
         val snapped = ((raw / stepSize).roundToInt() * stepSize)
             .coerceIn(valueRange.start, valueRange.endInclusive)
         if (kotlin.math.abs(snapped - value) >= stepSize * 0.5f) {
-            if (appearance.hapticsEnabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onValueChange(snapped)
         }
     }
@@ -941,83 +872,43 @@ private fun RelayChunkyPillSlider(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(if (showDefaultButton && onResetDefault != null) 0.90f else 1f)
-                    .height(30.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(valueRange, stepSize, value) {
-                        detectTapGestures { offset -> updateFromX(offset.x) }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(valueRange, stepSize, value) {
+                    detectTapGestures { offset -> updateFromX(offset.x) }
+                }
+                .pointerInput(valueRange, stepSize, value) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        updateFromX(change.position.x)
                     }
-                    .pointerInput(valueRange, stepSize, value) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            updateFromX(change.position.x)
-                        }
-                    },
-                contentAlignment = Alignment.CenterStart
-            ) {
-                val minPillWidth = 30.dp
-                val fillWidth = minPillWidth + (maxWidth - minPillWidth) * animatedFraction
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val minPillWidth = 30.dp
+            val fillWidth = minPillWidth + (maxWidth - minPillWidth) * animatedFraction
 
+            Box(
+                modifier = Modifier
+                    .width(fillWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    .padding(end = 4.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
                 Box(
                     modifier = Modifier
-                        .width(fillWidth)
-                        .fillMaxHeight()
+                        .size(22.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                        .padding(end = 4.dp),
-                    contentAlignment = Alignment.CenterEnd
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                    )
-                }
-            }
-
-            if (showDefaultButton && onResetDefault != null) {
-                Surface(
-                    color = if (isAtDefault) MaterialTheme.colorScheme.surfaceContainerHigh
-                    else MaterialTheme.colorScheme.primaryContainer,
-                    shape = CircleShape,
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (isAtDefault) MaterialTheme.colorScheme.outlineVariant
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier
-                        .weight(0.10f)
-                        .height(30.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !isAtDefault) {
-                            if (appearance.hapticsEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onResetDefault()
-                        }
-                        .testTag(defaultButtonTestTag)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestartAlt,
-                            contentDescription = "Reset animation speed to default",
-                            tint = if (isAtDefault) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                            else MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                )
             }
         }
     }

@@ -457,13 +457,15 @@ fun SentScreen(
                                 else -> "Tap Assign Task to delegate a one-time, daily, or weekly task with custom overdue alerts."
                             },
                             buttonLabel = when {
-                                isFilteredEmpty -> null
+                                isFilteredEmpty -> "Reset Filters"
                                 !hasAssignableTeam -> "Open Teams"
                                 else -> "Assign Task"
                             },
                             buttonIcon = if (isFilteredEmpty) Icons.Rounded.RestartAlt else Icons.Rounded.Add,
                             onButtonClick = when {
-                                isFilteredEmpty -> null
+                                isFilteredEmpty -> {
+                                    { onFilterCriteriaChange(TaskFilterCriteria(status = TaskFilter.ALL)) }
+                                }
                                 !hasAssignableTeam -> onCreateGroupClick
                                 else -> onAssignTaskClick
                             },
@@ -541,7 +543,8 @@ fun SentScreen(
 private fun activeCriteriaCount(criteria: TaskFilterCriteria, defaultStatus: TaskFilter): Int =
     (if (criteria.status != defaultStatus) 1 else 0) +
         (if (criteria.category != null) 1 else 0) +
-        (if (criteria.importance != null) 1 else 0)
+        (if (criteria.importance != null) 1 else 0) +
+        (if (criteria.sortOption != com.example.domain.policy.TaskSortOption.DUE_SOONEST) 1 else 0)
 
 private fun LazyListScope.responsiveTaskCards(
     tasks: List<SharedTask>,
@@ -558,7 +561,7 @@ private fun LazyListScope.responsiveTaskCards(
         val rows = tasks.chunked(columns)
         items(
             items = rows,
-            key = { row -> row.joinToString("_") { it.id } },
+            key = { row -> row.joinToString("|") { it.id } },
             contentType = { "task_grid_row" }
         ) { row ->
             Row(
@@ -878,6 +881,29 @@ private fun TaskFilterBottomSheet(
                                 leadingIcon = importanceIcon(imp),
                                 accentColor = impAccent,
                                 modifier = Modifier.testTag("${tagPrefix}_importance_${imp.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 4: Sort Order
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RelaySectionEyebrow("Sort By")
+                RelaySolidCard {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.domain.policy.TaskSortOption.entries.forEach { option ->
+                            RelayChip(
+                                selected = criteria.sortOption == option,
+                                onClick = { onCriteriaChange(criteria.copy(sortOption = option)) },
+                                label = option.label,
+                                modifier = Modifier.testTag("${tagPrefix}_sort_${option.name.lowercase()}")
                             )
                         }
                     }

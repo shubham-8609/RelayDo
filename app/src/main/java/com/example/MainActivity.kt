@@ -16,6 +16,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.SAVED_STATE_REGISTRY_OWNER_KEY
 import androidx.lifecycle.VIEW_MODEL_STORE_OWNER_KEY
@@ -54,11 +57,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState != null) {
+            pendingInviteCode = savedInstanceState.getString(KEY_PENDING_INVITE)
+            pendingTaskId = savedInstanceState.getString(KEY_PENDING_TASK_ID)
+            pendingTargetTab = savedInstanceState.getString(KEY_PENDING_TARGET_TAB)
+            pendingOpenAssign = savedInstanceState.getBoolean(KEY_PENDING_OPEN_ASSIGN, false)
+        }
         appContainer = (applicationContext as? RelayDoApplication)?.appContainer
             ?: AppContainer(applicationContext)
         val themeStore = appContainer.themePreferencesStore
         RelayDoNotificationManager.ensureChannels(this)
-        ShareDraftStore.hydrate(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            ShareDraftStore.hydrate(applicationContext)
+        }
         handleIncomingIntent(intent)
 
         setContent {
@@ -83,6 +94,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_INVITE, pendingInviteCode)
+        outState.putString(KEY_PENDING_TASK_ID, pendingTaskId)
+        outState.putString(KEY_PENDING_TARGET_TAB, pendingTargetTab)
+        outState.putBoolean(KEY_PENDING_OPEN_ASSIGN, pendingOpenAssign)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -104,7 +123,9 @@ class MainActivity : ComponentActivity() {
             pendingOpenAssign = true
         }
         if (intent.getBooleanExtra(ShareRelayActivity.EXTRA_HAS_SHARE_DRAFT, false)) {
-            ShareDraftStore.hydrate(this)
+            lifecycleScope.launch(Dispatchers.IO) {
+                ShareDraftStore.hydrate(applicationContext)
+            }
             pendingOpenAssign = true
         }
 
@@ -117,6 +138,13 @@ class MainActivity : ComponentActivity() {
                 pendingInviteCode = code
             }
         }
+    }
+
+    companion object {
+        private const val KEY_PENDING_INVITE = "pending_invite_code"
+        private const val KEY_PENDING_TASK_ID = "pending_task_id"
+        private const val KEY_PENDING_TARGET_TAB = "pending_target_tab"
+        private const val KEY_PENDING_OPEN_ASSIGN = "pending_open_assign"
     }
 }
 
@@ -154,6 +182,7 @@ private fun RelayDoRoot(
         if (signedInUser == null) {
             AuthScreen(
                 pendingInviteCode = pendingInviteCode,
+                connectivityChecker = appContainer.connectivityChecker,
                 onAuthSuccess = {
                     val user = Firebase.auth.currentUser
                     if (user != null && sessionHolder.activeUid != user.uid) {
@@ -194,7 +223,7 @@ private fun RelayDoRoot(
                 RelayDoAppShell(
                     viewModel = vm,
                     appearance = appearance,
-                    onUpdateAppearance = onUpdateAppearance,
+                    onUpdateAppearance = { transform -> vm.updateAppearance(transform) },
                     calendarStore = appContainer.calendarPreferencesStore,
                     pendingInviteCode = pendingInviteCode,
                     onConsumeInviteCode = onConsumeInviteCode,

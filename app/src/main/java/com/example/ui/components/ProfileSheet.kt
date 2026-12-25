@@ -156,25 +156,26 @@ fun AnimatedProfileDialog(
         }
     }
 
-    val microInf = rememberInfiniteTransition(label = "profileMicroAnim")
-    val pulseDot by microInf.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.28f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = EaseInOutSine), RepeatMode.Reverse),
-        label = "pulseDot"
-    )
-    val flameBreath by microInf.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = EaseInOutSine), RepeatMode.Reverse),
-        label = "flameBreath"
-    )
-    val clockTick by microInf.animateFloat(
-        initialValue = -6f,
-        targetValue = 10f,
-        animationSpec = infiniteRepeatable(tween(1900, easing = EaseInOutSine), RepeatMode.Reverse),
-        label = "clockTick"
-    )
+    val syncActive = hasNotificationPermission && appearance.liveBackgroundSyncEnabled
+    val pulseDot = if (syncActive) {
+        val microInf = rememberInfiniteTransition(label = "profilePulse")
+        microInf.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.28f,
+            animationSpec = infiniteRepeatable(tween(1100, easing = EaseInOutSine), RepeatMode.Reverse),
+            label = "pulseDot"
+        ).value
+    } else 1f
+    val flameBreath = if (streakDays > 0) {
+        val streakInf = rememberInfiniteTransition(label = "profileFlame")
+        streakInf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1400, easing = EaseInOutSine), RepeatMode.Reverse),
+            label = "flameBreath"
+        ).value
+    } else 0f
+    val clockTick = 0f
 
     val outerRadius = 28.dp
     val heroShape = RoundedCornerShape(20.dp)
@@ -378,7 +379,7 @@ fun AnimatedProfileDialog(
                                         RelayIconButton(
                                             onClick = onDismiss,
                                             modifier = Modifier
-                                                .size(32.dp)
+                                                .size(48.dp)
                                                 .clip(CircleShape)
                                                 .background(
                                                     MaterialTheme.colorScheme.surfaceContainerHighest.copy(

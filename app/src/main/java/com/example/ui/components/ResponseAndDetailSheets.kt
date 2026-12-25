@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -106,8 +107,13 @@ fun RefuseOrRescheduleSheet(
 ) {
     val appearance = LocalAppAppearance.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var modeIndex by rememberSaveable(task.id, extensionLimitReached) {
+    var modeIndex by rememberSaveable(task.id) {
         mutableIntStateOf(if (extensionLimitReached) 1 else 0) // 0 = Suggest Time, 1 = Refuse
+    }
+    LaunchedEffect(extensionLimitReached) {
+        if (extensionLimitReached && modeIndex == 0) {
+            modeIndex = 1
+        }
     }
     var proposedMillis by rememberSaveable(task.id) {
         mutableLongStateOf(
@@ -618,10 +624,11 @@ fun TaskDetailSheet(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (task.description.isNotBlank()) {
-                            Text(
+                            ExpandableDescriptionText(
                                 text = task.description,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                collapsedMaxLines = 4
                             )
                         }
                     }
@@ -685,7 +692,8 @@ fun TaskDetailSheet(
                         ) {
                             HandoffPersonPill(
                                 role = "FROM",
-                                name = if (isAssigner) "${task.assignerName} (You)" else task.assignerName,
+                                name = if (isAssigner) "You" else task.assignerName,
+                                avatarName = task.assignerName,
                                 accent = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.weight(1f)
                             )
@@ -706,7 +714,8 @@ fun TaskDetailSheet(
                             }
                             HandoffPersonPill(
                                 role = "TO",
-                                name = if (isAssignee) "${task.assigneeName} (You)" else task.assigneeName,
+                                name = if (isAssignee) "You" else task.assigneeName,
+                                avatarName = task.assigneeName,
                                 accent = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1389,6 +1398,7 @@ private fun HandoffPersonPill(
     role: String,
     name: String,
     accent: Color,
+    avatarName: String = name,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1404,7 +1414,7 @@ private fun HandoffPersonPill(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = RelayFormatters.initials(name),
+                text = RelayFormatters.initials(avatarName),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = accent
             )
@@ -1567,7 +1577,7 @@ private fun detailBadgeExplanation(
             TaskImportance.LOW -> "Routine urgency with gentle notifications and standard scheduling priority."
             TaskImportance.MEDIUM -> "Balanced everyday priority with standard due-time alerts and reminders."
             TaskImportance.HIGH -> "Elevated priority highlighted in warm amber so it stands out in the assignee's queue."
-            TaskImportance.URGENT -> "Highest urgency — persistent escalation alarms keep firing past the due deadline until completed."
+            TaskImportance.URGENT -> "Highest urgency — prioritized with red alert accents and high-impact notifications (enable Persistent Overdue Reminders for repeating past-due alarms)."
         }
         Triple("Importance", imp.label, desc)
     }

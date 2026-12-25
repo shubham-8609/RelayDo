@@ -12,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -53,13 +52,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.BorderOuter
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.EventBusy
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
@@ -71,7 +71,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material.icons.outlined.TextFields
-import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -93,6 +92,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,6 +118,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.domain.backup.RelayDoSettingsBackup
+import com.example.domain.backup.SettingsBackupCodec
 import com.example.integrations.QuickAssignTileService
 import com.example.integrations.calendar.CalendarPreferencesStore
 import com.example.integrations.calendar.CalendarSyncEngine
@@ -133,15 +135,21 @@ import com.example.ui.components.RelayIconBadge
 import com.example.ui.components.RelayIconButton
 import com.example.ui.components.RelayPopupMenu
 import com.example.ui.components.RelayPredictiveBackContainer
+import com.example.ui.components.RelaySearchHighlightBox
 import com.example.ui.components.RelaySectionEyebrow
 import com.example.ui.components.RelaySolidCard
 import com.example.ui.components.RelaySwitch
 import com.example.ui.components.RelayTonalButton
 import com.example.ui.theme.AppAppearanceState
 import com.example.ui.theme.relaySuccessColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private val WORKMANAGER_INTERVAL_OPTIONS = listOf(4, 6, 8, 10, 12)
+private const val MAX_BACKUP_BYTES = 512 * 1024
 
 @Immutable
 private data class SettingsSearchEntry(
@@ -161,11 +169,12 @@ fun SettingsScreen(
     onUpdateAppearance: ((AppAppearanceState) -> AppAppearanceState) -> Unit,
     calendarStore: CalendarPreferencesStore? = null,
     onCalendarMessage: (String) -> Unit = {},
-    onOpenThemes: (String?) -> Unit,
+    onOpenThemes: (String?, String?) -> Unit,
     onOpenAbout: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val adaptive = LocalAdaptiveLayout.current
     val focusManager = LocalFocusManager.current
@@ -249,30 +258,119 @@ fun SettingsScreen(
         }
     }
 
+    val exportSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val payload = SettingsBackupCodec.encode(
+                appearance = appearance,
+                calendar = resolvedCalendarStore.settings.value
+            )
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(payload.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("Could not open destination file for writing.")
+                }
+            }
+            if (result.isSuccess) {
+                onCalendarMessage("Settings exported as JSON.")
+            } else {
+                onCalendarMessage("Export failed: ${result.exceptionOrNull()?.localizedMessage ?: "unknown error"}")
+            }
+        }
+    }
+
+    val importSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val buffer = ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(chunk)
+                            if (read == -1) break
+                            total += read
+                            require(total <= MAX_BACKUP_BYTES) { "Backup file is too large (max 512 KB)." }
+                            buffer.write(chunk, 0, read)
+                        }
+                        buffer.toString(Charsets.UTF_8.name())
+                    } ?: error("Could not open selected backup file.")
+                }
+            }
+            val rawJson = readResult.getOrElse { err ->
+                onCalendarMessage("Import failed: ${err.localizedMessage ?: "unreadable file"}")
+                return@launch
+            }
+            val decoded = SettingsBackupCodec.decode(
+                rawJson = rawJson,
+                fallbackAppearance = appearance,
+                fallbackCalendar = resolvedCalendarStore.settings.value
+            ).getOrElse { err ->
+                onCalendarMessage("Invalid backup: ${err.localizedMessage ?: "malformed JSON"}")
+                return@launch
+            }
+            onUpdateAppearance { decoded.appearance }
+            resolvedCalendarStore.update { decoded.calendar }
+            if (decoded.appearance.liveBackgroundSyncEnabled) {
+                RelayDoLiveSyncService.start(context)
+            } else {
+                RelayDoLiveSyncService.stop(context)
+            }
+            WorkManagerReminderScheduler.sync(
+                context = context,
+                enabled = decoded.appearance.workManagerReminderEnabled,
+                intervalHours = decoded.appearance.workManagerIntervalHours
+            )
+            onCalendarMessage("Settings imported successfully.")
+        }
+    }
+
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
-    var highlightedSection by remember { mutableStateOf<String?>(null) }
+    var highlightedOption by remember { mutableStateOf<String?>(null) }
 
-    val appearanceBringIntoView = remember { BringIntoViewRequester() }
-    val notificationsBringIntoView = remember { BringIntoViewRequester() }
-    val integrationsBringIntoView = remember { BringIntoViewRequester() }
-    val aboutBringIntoView = remember { BringIntoViewRequester() }
+    val themesRowReq = remember { BringIntoViewRequester() }
+    val liveSyncReq = remember { BringIntoViewRequester() }
+    val batteryReq = remember { BringIntoViewRequester() }
+    val workManagerReq = remember { BringIntoViewRequester() }
+    val calendarSyncReq = remember { BringIntoViewRequester() }
+    val calendarConflictsReq = remember { BringIntoViewRequester() }
+    val qsTileReq = remember { BringIntoViewRequester() }
+    val shareRelayReq = remember { BringIntoViewRequester() }
+    val backupExportReq = remember { BringIntoViewRequester() }
+    val backupImportReq = remember { BringIntoViewRequester() }
+    val aboutReq = remember { BringIntoViewRequester() }
 
-    LaunchedEffect(highlightedSection, isSearching) {
-        val target = highlightedSection ?: return@LaunchedEffect
+    LaunchedEffect(highlightedOption, isSearching) {
+        val target = highlightedOption ?: return@LaunchedEffect
         if (isSearching) return@LaunchedEffect
-        // Let the Settings body fade back in before scrolling into view
-        delay(120L)
+        // Let the Settings body fade back in before scrolling the exact option row into view
+        delay(140L)
         when (target) {
-            "appearance" -> appearanceBringIntoView.bringIntoView()
-            "notifications" -> notificationsBringIntoView.bringIntoView()
-            "integrations" -> integrationsBringIntoView.bringIntoView()
-            "about" -> aboutBringIntoView.bringIntoView()
+            "themes" -> themesRowReq.bringIntoView()
+            "live_sync" -> liveSyncReq.bringIntoView()
+            "battery" -> batteryReq.bringIntoView()
+            "workmanager" -> workManagerReq.bringIntoView()
+            "calendar_sync" -> calendarSyncReq.bringIntoView()
+            "calendar_conflicts" -> calendarConflictsReq.bringIntoView()
+            "qs_tile" -> qsTileReq.bringIntoView()
+            "share_relay" -> shareRelayReq.bringIntoView()
+            "backup_export" -> backupExportReq.bringIntoView()
+            "backup_import" -> backupImportReq.bringIntoView()
+            "about" -> aboutReq.bringIntoView()
         }
         delay(1650L)
-        if (highlightedSection == target) {
-            highlightedSection = null
+        if (highlightedOption == target) {
+            highlightedOption = null
         }
     }
 
@@ -325,15 +423,18 @@ fun SettingsScreen(
     val openBatterySettings: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
-                val intent = if (!isIgnoringBatteryOpt) {
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                    }
-                } else {
-                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
+            }.onFailure {
+                runCatching {
+                    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(fallback)
+                }
             }
         }
     }
@@ -352,8 +453,8 @@ fun SettingsScreen(
         )
     }
 
-    // Comprehensive searchable catalog across Settings, Themes & Appearance, and About
-    val searchCatalog = remember(appearance, isIgnoringBatteryOpt) {
+    // Comprehensive searchable catalog across Settings, Themes & Appearance, Backup, and About
+    val searchCatalog = remember(appearance, calendarSettings, isIgnoringBatteryOpt) {
         listOf(
             SettingsSearchEntry(
                 id = "themes",
@@ -362,7 +463,7 @@ fun SettingsScreen(
                 section = "Appearance",
                 keywords = "theme color dark light auto preset palette wallpaper dynamic monet material",
                 icon = Icons.Outlined.Palette,
-                onOpen = { closeSearch(); onOpenThemes(null) }
+                onOpen = { closeSearch(); onOpenThemes(null, null) }
             ),
             SettingsSearchEntry(
                 id = "oled_black",
@@ -371,7 +472,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "amoled oled pure black battery dark mode",
                 icon = Icons.Outlined.DarkMode,
-                onOpen = { closeSearch(); onOpenThemes(null) }
+                onOpen = { closeSearch(); onOpenThemes(null, "oled_black") }
             ),
             SettingsSearchEntry(
                 id = "liquid_glass",
@@ -380,7 +481,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "liquid glass blur refraction translucent frosted intensity depth",
                 icon = Icons.Outlined.WaterDrop,
-                onOpen = { closeSearch(); onOpenThemes("liquid") }
+                onOpen = { closeSearch(); onOpenThemes("liquid", "liquid_glass") }
             ),
             SettingsSearchEntry(
                 id = "font_scale",
@@ -389,7 +490,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "font size text scale zoom interface dpi compact larger smaller",
                 icon = Icons.Outlined.FormatSize,
-                onOpen = { closeSearch(); onOpenThemes("size") }
+                onOpen = { closeSearch(); onOpenThemes("size", "font_scale") }
             ),
             SettingsSearchEntry(
                 id = "system_fonts",
@@ -398,7 +499,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "font typeface system roboto mi sans custom typography",
                 icon = Icons.Outlined.TextFields,
-                onOpen = { closeSearch(); onOpenThemes("size") }
+                onOpen = { closeSearch(); onOpenThemes("size", "system_fonts") }
             ),
             SettingsSearchEntry(
                 id = "floating_nav",
@@ -407,7 +508,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "navigation bar bottom pill capsule solid bar dock scrub",
                 icon = Icons.Outlined.BlurOn,
-                onOpen = { closeSearch(); onOpenThemes("navigation") }
+                onOpen = { closeSearch(); onOpenThemes("liquid", "floating_nav") }
             ),
             SettingsSearchEntry(
                 id = "swipe_tabs",
@@ -416,16 +517,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "swipe horizontal pager tabs gesture slide",
                 icon = Icons.Outlined.Swipe,
-                onOpen = { closeSearch(); onOpenThemes("navigation") }
-            ),
-            SettingsSearchEntry(
-                id = "tab_speed",
-                title = "Tab Animation Speed",
-                subtitle = "${appearance.tabAnimationDurationMs} ms transition duration",
-                section = "Themes",
-                keywords = "animation speed duration slow fast transition slider tab",
-                icon = Icons.Outlined.Animation,
-                onOpen = { closeSearch(); onOpenThemes("navigation") }
+                onOpen = { closeSearch(); onOpenThemes("navigation", "swipe_tabs") }
             ),
             SettingsSearchEntry(
                 id = "topbar_history",
@@ -434,7 +526,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "history icon toolbar top bar hide remove button",
                 icon = Icons.Outlined.History,
-                onOpen = { closeSearch(); onOpenThemes("navigation") }
+                onOpen = { closeSearch(); onOpenThemes("navigation", "topbar_history") }
             ),
             SettingsSearchEntry(
                 id = "card_style",
@@ -443,7 +535,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "cards borders corners rounded squircle accent bar importance",
                 icon = Icons.Outlined.BorderOuter,
-                onOpen = { closeSearch(); onOpenThemes("style") }
+                onOpen = { closeSearch(); onOpenThemes("style", "card_style") }
             ),
             SettingsSearchEntry(
                 id = "illustrations",
@@ -452,16 +544,7 @@ fun SettingsScreen(
                 section = "Themes",
                 keywords = "illustration images animation empty state art vector",
                 icon = Icons.Outlined.Image,
-                onOpen = { closeSearch(); onOpenThemes("style") }
-            ),
-            SettingsSearchEntry(
-                id = "haptics",
-                title = "Haptic Feedback",
-                subtitle = if (appearance.hapticsEnabled) "Subtle touch vibration on" else "Off",
-                section = "Themes",
-                keywords = "haptics vibration touch feedback buzz",
-                icon = Icons.Outlined.Vibration,
-                onOpen = { closeSearch(); onOpenThemes("style") }
+                onOpen = { closeSearch(); onOpenThemes("style", "illustrations") }
             ),
             SettingsSearchEntry(
                 id = "live_sync",
@@ -470,7 +553,7 @@ fun SettingsScreen(
                 section = "Notifications",
                 keywords = "live sync notifications alerts instant background push lockscreen",
                 icon = Icons.Outlined.NotificationsActive,
-                onOpen = { closeSearch(); highlightedSection = "notifications" }
+                onOpen = { closeSearch(); highlightedOption = "live_sync" }
             ),
             SettingsSearchEntry(
                 id = "battery",
@@ -479,7 +562,7 @@ fun SettingsScreen(
                 section = "Notifications",
                 keywords = "battery optimization restriction doze background kill oem",
                 icon = Icons.Outlined.BatteryChargingFull,
-                onOpen = { closeSearch(); highlightedSection = "notifications" }
+                onOpen = { closeSearch(); highlightedOption = "battery" }
             ),
             SettingsSearchEntry(
                 id = "workmanager",
@@ -488,16 +571,16 @@ fun SettingsScreen(
                 section = "Notifications",
                 keywords = "workmanager reminder periodic check interval incomplete overdue",
                 icon = Icons.Outlined.Schedule,
-                onOpen = { closeSearch(); highlightedSection = "notifications" }
+                onOpen = { closeSearch(); highlightedOption = "workmanager" }
             ),
             SettingsSearchEntry(
                 id = "calendar_sync",
                 title = "Google Calendar Sync",
-                subtitle = if (calendarSettings.enabled) "Connected • ${calendarSettings.selectedCalendarName.ifBlank { "Active" }}" else "Off • Two-way sync & reminders",
+                subtitle = if (calendarSettings.enabled) "Connected • ${calendarSettings.selectedCalendarName.ifBlank { "Active" }}" else "Off • 30 min pre-due reminders",
                 section = "Integrations",
-                keywords = "google calendar sync two way events reminder conflict reschedule",
+                keywords = "google calendar sync two way events reminder 30 min before conflict reschedule",
                 icon = Icons.Outlined.CalendarMonth,
-                onOpen = { closeSearch(); highlightedSection = "integrations" }
+                onOpen = { closeSearch(); highlightedOption = "calendar_sync" }
             ),
             SettingsSearchEntry(
                 id = "calendar_conflicts",
@@ -506,7 +589,10 @@ fun SettingsScreen(
                 section = "Integrations",
                 keywords = "conflict busy free slot schedule warning meeting assign",
                 icon = Icons.Outlined.EventBusy,
-                onOpen = { closeSearch(); highlightedSection = "integrations" }
+                onOpen = {
+                    closeSearch()
+                    highlightedOption = if (calendarSettings.enabled) "calendar_conflicts" else "calendar_sync"
+                }
             ),
             SettingsSearchEntry(
                 id = "qs_tile",
@@ -515,7 +601,7 @@ fun SettingsScreen(
                 section = "Integrations",
                 keywords = "quick settings tile shade shortcut assign notification bar",
                 icon = Icons.Outlined.Widgets,
-                onOpen = { closeSearch(); highlightedSection = "integrations" }
+                onOpen = { closeSearch(); highlightedOption = "qs_tile" }
             ),
             SettingsSearchEntry(
                 id = "share_relay",
@@ -524,7 +610,25 @@ fun SettingsScreen(
                 section = "Integrations",
                 keywords = "share sheet relay this whatsapp telegram screenshot ocr url",
                 icon = Icons.Outlined.Share,
-                onOpen = { closeSearch(); highlightedSection = "integrations" }
+                onOpen = { closeSearch(); highlightedOption = "share_relay" }
+            ),
+            SettingsSearchEntry(
+                id = "backup_export",
+                title = "Export Settings (JSON)",
+                subtitle = "Save theme, layout & sync preferences to a JSON file",
+                section = "Backup",
+                keywords = "export backup json save settings file share config",
+                icon = Icons.Outlined.FileUpload,
+                onOpen = { closeSearch(); highlightedOption = "backup_export" }
+            ),
+            SettingsSearchEntry(
+                id = "backup_import",
+                title = "Import Settings (JSON)",
+                subtitle = "Restore saved preferences from a JSON backup",
+                section = "Backup",
+                keywords = "import restore load backup json settings file config",
+                icon = Icons.Outlined.FileDownload,
+                onOpen = { closeSearch(); highlightedOption = "backup_import" }
             ),
             SettingsSearchEntry(
                 id = "about",
@@ -533,12 +637,12 @@ fun SettingsScreen(
                 section = "About",
                 keywords = "about version developer privacy policy terms license support telegram github email shubham",
                 icon = Icons.Outlined.Info,
-                onOpen = { closeSearch(); highlightedSection = "about" }
+                onOpen = { closeSearch(); highlightedOption = "about" }
             )
         )
     }
 
-    val searchCategories = remember { listOf("All", "Themes", "Notifications", "Integrations", "About") }
+    val searchCategories = remember { listOf("All", "Themes", "Notifications", "Integrations", "Backup", "About") }
 
     val filteredResults by remember(searchQuery, selectedCategory, searchCatalog) {
         derivedStateOf {
@@ -847,163 +951,151 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             // 1. Dedicated Themes & Appearance Entry Card
-                            val appearanceHighlighted = highlightedSection == "appearance"
-                            val appearanceBg by animateColorAsState(
-                                targetValue = if (appearanceHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                animationSpec = tween(if (appearanceHighlighted) 260 else 650),
-                                label = "settingsHighlightAppearanceBg"
-                            )
-                            val appearanceBorder by animateColorAsState(
-                                targetValue = if (appearanceHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                                animationSpec = tween(if (appearanceHighlighted) 260 else 650),
-                                label = "settingsHighlightAppearanceBorder"
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.bringIntoViewRequester(appearanceBringIntoView)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RelaySectionEyebrow("Appearance")
                                 RelaySolidCard(
-                                    containerColor = appearanceBg,
-                                    borderColor = appearanceBorder
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenThemes(null) }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                                            .testTag("open_themes_button"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "themes",
+                                        modifier = Modifier.bringIntoViewRequester(themesRowReq)
                                     ) {
-                                        RelayIconBadge(
-                                            icon = Icons.Outlined.Palette,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            size = 42.dp,
-                                            iconSize = 22.dp,
-                                            circle = true
-                                        )
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Text(
-                                                text = "Themes & Appearance",
-                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "${appearance.themeMode.label} • ${appearance.colorPreset.label}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
                                         Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onOpenThemes(null, null) }
+                                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                                .testTag("open_themes_button"),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy((-4).dp)) {
-                                                listOf(
-                                                    MaterialTheme.colorScheme.primary,
-                                                    MaterialTheme.colorScheme.secondary,
-                                                    MaterialTheme.colorScheme.tertiary
-                                                ).forEach { dotColor ->
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(14.dp)
-                                                            .clip(CircleShape)
-                                                            .background(dotColor)
-                                                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                                    )
-                                                }
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Rounded.ChevronRight,
-                                                contentDescription = "Open Themes",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            RelayIconBadge(
+                                                icon = Icons.Outlined.Palette,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                size = 42.dp,
+                                                iconSize = 22.dp,
+                                                circle = true
                                             )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Themes & Appearance",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${appearance.themeMode.label} • ${appearance.colorPreset.label}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy((-4).dp)) {
+                                                    listOf(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        MaterialTheme.colorScheme.secondary,
+                                                        MaterialTheme.colorScheme.tertiary
+                                                    ).forEach { dotColor ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clip(CircleShape)
+                                                                .background(dotColor)
+                                                                .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                                        )
+                                                    }
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = "Open Themes",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
 
                             // 2. Live Notifications & Sync Reliability
-                            val notifHighlighted = highlightedSection == "notifications"
-                            val notifBg by animateColorAsState(
-                                targetValue = if (notifHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                animationSpec = tween(if (notifHighlighted) 260 else 650),
-                                label = "settingsHighlightNotifBg"
-                            )
-                            val notifBorder by animateColorAsState(
-                                targetValue = if (notifHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                else MaterialTheme.colorScheme.outlineVariant,
-                                animationSpec = tween(if (notifHighlighted) 260 else 650),
-                                label = "settingsHighlightNotifBorder"
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.bringIntoViewRequester(notificationsBringIntoView)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RelaySectionEyebrow("Live Notifications & Reminders")
                                 RelaySolidCard(
-                                    containerColor = notifBg,
-                                    borderColor = notifBorder
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
                                 ) {
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.NotificationsActive,
-                                        title = "Always-On Instant Sync",
-                                        subtitle = "Keeps a live connection in the background so task alerts arrive immediately even when locked.",
-                                        iconTint = relaySuccessColor(),
-                                        onClick = { toggleLiveSync(!appearance.liveBackgroundSyncEnabled) },
-                                        trailing = {
-                                            RelaySwitch(
-                                                checked = appearance.liveBackgroundSyncEnabled,
-                                                onCheckedChange = toggleLiveSync,
-                                                modifier = Modifier.testTag("live_bg_sync_switch")
-                                            )
-                                        }
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "live_sync",
+                                        modifier = Modifier.bringIntoViewRequester(liveSyncReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.NotificationsActive,
+                                            title = "Always-On Instant Sync",
+                                            subtitle = "Keeps a live connection in the background so task alerts arrive immediately even when locked.",
+                                            iconTint = relaySuccessColor(),
+                                            onClick = { toggleLiveSync(!appearance.liveBackgroundSyncEnabled) },
+                                            trailing = {
+                                                RelaySwitch(
+                                                    checked = appearance.liveBackgroundSyncEnabled,
+                                                    onCheckedChange = toggleLiveSync,
+                                                    modifier = Modifier.testTag("live_bg_sync_switch")
+                                                )
+                                            }
+                                        )
+                                    }
 
                                     RelayCardDivider()
 
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.BatteryChargingFull,
-                                        title = "Unrestricted Background Battery",
-                                        subtitle = if (isIgnoringBatteryOpt) {
-                                            "Allowed — Android won't throttle background reminders or overdue alarms"
-                                        } else {
-                                            "Recommended — tap to exempt RelayDo from OEM battery restrictions"
-                                        },
-                                        iconTint = if (isIgnoringBatteryOpt) relaySuccessColor() else MaterialTheme.colorScheme.error,
-                                        onClick = openBatterySettings,
-                                        modifier = Modifier.testTag("battery_optimization_row")
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "battery",
+                                        modifier = Modifier.bringIntoViewRequester(batteryReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.BatteryChargingFull,
+                                            title = "Unrestricted Background Battery",
+                                            subtitle = if (isIgnoringBatteryOpt) {
+                                                "Allowed — Android won't throttle background reminders or overdue alarms"
+                                            } else {
+                                                "Recommended — tap to exempt RelayDo from OEM battery restrictions"
+                                            },
+                                            iconTint = if (isIgnoringBatteryOpt) relaySuccessColor() else MaterialTheme.colorScheme.error,
+                                            onClick = openBatterySettings,
+                                            modifier = Modifier.testTag("battery_optimization_row")
+                                        )
+                                    }
 
                                     RelayCardDivider()
 
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.Schedule,
-                                        title = "Incomplete Task Check-In",
-                                        subtitle = if (appearance.workManagerReminderEnabled) {
-                                            "WorkManager checks every ${appearance.workManagerIntervalHours}h and reminds you if any assigned task is still unfinished."
-                                        } else {
-                                            "Off — enable to receive periodic WorkManager reminders when tasks stay incomplete."
-                                        },
-                                        iconTint = MaterialTheme.colorScheme.tertiary,
-                                        onClick = { toggleWorkManager(!appearance.workManagerReminderEnabled) },
-                                        trailing = {
-                                            RelaySwitch(
-                                                checked = appearance.workManagerReminderEnabled,
-                                                onCheckedChange = toggleWorkManager,
-                                                modifier = Modifier.testTag("workmanager_reminder_switch")
-                                            )
-                                        }
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "workmanager",
+                                        modifier = Modifier.bringIntoViewRequester(workManagerReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.Schedule,
+                                            title = "Incomplete Task Check-In",
+                                            subtitle = if (appearance.workManagerReminderEnabled) {
+                                                "WorkManager checks every ${appearance.workManagerIntervalHours}h and reminds you if any assigned task is still unfinished."
+                                            } else {
+                                                "Off — enable to receive periodic WorkManager reminders when tasks stay incomplete."
+                                            },
+                                            iconTint = MaterialTheme.colorScheme.tertiary,
+                                            onClick = { toggleWorkManager(!appearance.workManagerReminderEnabled) },
+                                            trailing = {
+                                                RelaySwitch(
+                                                    checked = appearance.workManagerReminderEnabled,
+                                                    onCheckedChange = toggleWorkManager,
+                                                    modifier = Modifier.testTag("workmanager_reminder_switch")
+                                                )
+                                            }
+                                        )
+                                    }
 
                                     AnimatedVisibility(
                                         visible = appearance.workManagerReminderEnabled,
@@ -1043,50 +1135,136 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
+
+                                    RelayCardDivider()
+
+                                    // Local Pre-Due Reminder (no Google Calendar required)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Pre-Due Reminder",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (appearance.preDueReminderMinutes > 0) {
+                                                "Alerts you ${appearance.preDueReminderMinutes} min before task deadlines (no Calendar required)."
+                                            } else {
+                                                "Off — get an optional local nudge before a task becomes due."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            listOf(0 to "Off", 15 to "15m before", 30 to "30m before", 60 to "1h before").forEach { (mins, label) ->
+                                                RelayChip(
+                                                    selected = appearance.preDueReminderMinutes == mins,
+                                                    onClick = { onUpdateAppearance { it.copy(preDueReminderMinutes = mins) } },
+                                                    label = label
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    RelayCardDivider()
+
+                                    // Quiet Hours / DND
+                                    RelayGroupedRow(
+                                        icon = Icons.Outlined.DarkMode,
+                                        title = "Quiet Hours (Do Not Disturb)",
+                                        subtitle = if (appearance.quietHoursEnabled) {
+                                            "Silences non-urgent alerts from %02d:00 to %02d:00.".format(
+                                                appearance.quietHoursStartHour,
+                                                appearance.quietHoursEndHour
+                                            )
+                                        } else {
+                                            "Off — urgent and normal alerts ring at any hour."
+                                        },
+                                        iconTint = MaterialTheme.colorScheme.secondary,
+                                        onClick = { onUpdateAppearance { it.copy(quietHoursEnabled = !it.quietHoursEnabled) } },
+                                        trailing = {
+                                            RelaySwitch(
+                                                checked = appearance.quietHoursEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    onUpdateAppearance { it.copy(quietHoursEnabled = enabled) }
+                                                },
+                                                modifier = Modifier.testTag("quiet_hours_switch")
+                                            )
+                                        }
+                                    )
+
+                                    AnimatedVisibility(
+                                        visible = appearance.quietHoursEnabled,
+                                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 360f)) + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut()
+                                    ) {
+                                        FlowRow(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            listOf(
+                                                Triple(22, 7, "10 PM – 7 AM"),
+                                                Triple(23, 7, "11 PM – 7 AM"),
+                                                Triple(0, 8, "12 AM – 8 AM")
+                                            ).forEach { (startH, endH, label) ->
+                                                RelayChip(
+                                                    selected = appearance.quietHoursStartHour == startH && appearance.quietHoursEndHour == endH,
+                                                    onClick = {
+                                                        onUpdateAppearance {
+                                                            it.copy(
+                                                                quietHoursStartHour = startH,
+                                                                quietHoursEndHour = endH
+                                                            )
+                                                        }
+                                                    },
+                                                    label = label
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
                             // 3. App Connections & Integrations
-                            val integrationsHighlighted = highlightedSection == "integrations"
-                            val integrationsBg by animateColorAsState(
-                                targetValue = if (integrationsHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                animationSpec = tween(if (integrationsHighlighted) 260 else 650),
-                                label = "settingsHighlightIntegrationsBg"
-                            )
-                            val integrationsBorder by animateColorAsState(
-                                targetValue = if (integrationsHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                else MaterialTheme.colorScheme.outlineVariant,
-                                animationSpec = tween(if (integrationsHighlighted) 260 else 650),
-                                label = "settingsHighlightIntegrationsBorder"
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.bringIntoViewRequester(integrationsBringIntoView)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RelaySectionEyebrow("Integrations")
                                 RelaySolidCard(
-                                    containerColor = integrationsBg,
-                                    borderColor = integrationsBorder
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
                                 ) {
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.CalendarMonth,
-                                        title = "Google Calendar Two-Way Sync",
-                                        subtitle = if (calendarSettings.enabled) {
-                                            "Synced to ${calendarSettings.selectedCalendarName.ifBlank { "Primary Calendar" }} • Reminders & reschedule detection on"
-                                        } else {
-                                            "Mirror assigned tasks onto your synced Google Calendar & detect conflicts (on-device)"
-                                        },
-                                        iconTint = MaterialTheme.colorScheme.primary,
-                                        onClick = { toggleCalendarSync(!calendarSettings.enabled) },
-                                        trailing = {
-                                            RelaySwitch(
-                                                checked = calendarSettings.enabled,
-                                                onCheckedChange = toggleCalendarSync,
-                                                modifier = Modifier.testTag("calendar_sync_switch")
-                                            )
-                                        }
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "calendar_sync",
+                                        modifier = Modifier.bringIntoViewRequester(calendarSyncReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.CalendarMonth,
+                                            title = "Google Calendar Two-Way Sync",
+                                            subtitle = if (calendarSettings.enabled) {
+                                                "Synced to ${calendarSettings.selectedCalendarName.ifBlank { "Primary Calendar" }} • Blocks 30 min before due time & alerts at start"
+                                            } else {
+                                                "Blocks 30 min before due time & alerts at start (on-device Google Calendar)"
+                                            },
+                                            iconTint = MaterialTheme.colorScheme.primary,
+                                            onClick = { toggleCalendarSync(!calendarSettings.enabled) },
+                                            trailing = {
+                                                RelaySwitch(
+                                                    checked = calendarSettings.enabled,
+                                                    onCheckedChange = toggleCalendarSync,
+                                                    modifier = Modifier.testTag("calendar_sync_switch")
+                                                )
+                                            }
+                                        )
+                                    }
 
                                     AnimatedVisibility(
                                         visible = calendarSettings.enabled,
@@ -1138,23 +1316,28 @@ fun SettingsScreen(
                                                 )
                                             }
                                             RelayCardDivider()
-                                            RelayGroupedRow(
-                                                icon = Icons.Outlined.EventBusy,
-                                                title = "Flag Scheduling Conflicts",
-                                                subtitle = "Warn on overlapping meetings and suggest next free slot when assigning",
-                                                iconTint = MaterialTheme.colorScheme.tertiary,
-                                                onClick = {
-                                                    resolvedCalendarStore.update { it.copy(conflictCheckEnabled = !it.conflictCheckEnabled) }
-                                                },
-                                                trailing = {
-                                                    RelaySwitch(
-                                                        checked = calendarSettings.conflictCheckEnabled,
-                                                        onCheckedChange = { enabled ->
-                                                            resolvedCalendarStore.update { it.copy(conflictCheckEnabled = enabled) }
-                                                        }
-                                                    )
-                                                }
-                                            )
+                                            RelaySearchHighlightBox(
+                                                highlighted = highlightedOption == "calendar_conflicts",
+                                                modifier = Modifier.bringIntoViewRequester(calendarConflictsReq)
+                                            ) {
+                                                RelayGroupedRow(
+                                                    icon = Icons.Outlined.EventBusy,
+                                                    title = "Flag Scheduling Conflicts",
+                                                    subtitle = "Warn on overlapping meetings and suggest next free slot when assigning",
+                                                    iconTint = MaterialTheme.colorScheme.tertiary,
+                                                    onClick = {
+                                                        resolvedCalendarStore.update { it.copy(conflictCheckEnabled = !it.conflictCheckEnabled) }
+                                                    },
+                                                    trailing = {
+                                                        RelaySwitch(
+                                                            checked = calendarSettings.conflictCheckEnabled,
+                                                            onCheckedChange = { enabled ->
+                                                                resolvedCalendarStore.update { it.copy(conflictCheckEnabled = enabled) }
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
                                             RelayCardDivider()
                                             RelayGroupedRow(
                                                 icon = Icons.Outlined.Schedule,
@@ -1202,67 +1385,109 @@ fun SettingsScreen(
 
                                     RelayCardDivider()
 
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.Widgets,
-                                        title = "Add Quick Settings Tile",
-                                        subtitle = "Pin \"Relay Task\" to your notification shade for 1-tap task assignment",
-                                        iconTint = MaterialTheme.colorScheme.secondary,
-                                        onClick = pinQuickSettingsTile,
-                                        modifier = Modifier.testTag("add_qs_tile_row")
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "qs_tile",
+                                        modifier = Modifier.bringIntoViewRequester(qsTileReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.Widgets,
+                                            title = "Add Quick Settings Tile",
+                                            subtitle = "Pin \"Relay Task\" to your notification shade for 1-tap task assignment",
+                                            iconTint = MaterialTheme.colorScheme.secondary,
+                                            onClick = pinQuickSettingsTile,
+                                            modifier = Modifier.testTag("add_qs_tile_row")
+                                        )
+                                    }
 
                                     RelayCardDivider()
 
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.Share,
-                                        title = "Share-Sheet \"Relay This\"",
-                                        subtitle = "Share text, URLs, WhatsApp/Telegram messages, or screenshots to RelayDo from any app",
-                                        iconTint = MaterialTheme.colorScheme.tertiary,
-                                        onClick = {
-                                            onCalendarMessage("Ready! In any app tap Share → \"Relay This\" (with offline screenshot OCR).")
-                                        }
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "share_relay",
+                                        modifier = Modifier.bringIntoViewRequester(shareRelayReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.Share,
+                                            title = "Share-Sheet \"Relay This\"",
+                                            subtitle = "Share text, URLs, WhatsApp/Telegram messages, or screenshots to RelayDo from any app",
+                                            iconTint = MaterialTheme.colorScheme.tertiary,
+                                            onClick = {
+                                                onCalendarMessage("Ready! In any app tap Share → \"Relay This\" (with offline screenshot OCR).")
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
-                            // 4. About & Legal
-                            val aboutHighlighted = highlightedSection == "about"
-                            val aboutBg by animateColorAsState(
-                                targetValue = if (aboutHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                animationSpec = tween(if (aboutHighlighted) 260 else 650),
-                                label = "settingsHighlightAboutBg"
-                            )
-                            val aboutBorder by animateColorAsState(
-                                targetValue = if (aboutHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                else MaterialTheme.colorScheme.outlineVariant,
-                                animationSpec = tween(if (aboutHighlighted) 260 else 650),
-                                label = "settingsHighlightAboutBorder"
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.bringIntoViewRequester(aboutBringIntoView)
-                            ) {
+                            // 4. Backup & Data (Settings JSON import / export)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                RelaySectionEyebrow("Backup & Data")
+                                RelaySolidCard(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                ) {
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "backup_export",
+                                        modifier = Modifier.bringIntoViewRequester(backupExportReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.FileUpload,
+                                            title = "Export Settings (JSON)",
+                                            subtitle = "Save theme, layout & reminder preferences to a portable JSON file",
+                                            iconTint = MaterialTheme.colorScheme.primary,
+                                            onClick = {
+                                                exportSettingsLauncher.launch(RelayDoSettingsBackup.DEFAULT_FILE_NAME)
+                                            },
+                                            modifier = Modifier.testTag("export_settings_row")
+                                        )
+                                    }
+
+                                    RelayCardDivider()
+
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "backup_import",
+                                        modifier = Modifier.bringIntoViewRequester(backupImportReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.FileDownload,
+                                            title = "Import Settings (JSON)",
+                                            subtitle = "Restore preferences from a RelayDo JSON backup (keeps device calendar selection)",
+                                            iconTint = MaterialTheme.colorScheme.secondary,
+                                            onClick = {
+                                                importSettingsLauncher.launch(arrayOf("application/json", "text/plain"))
+                                            },
+                                            modifier = Modifier.testTag("import_settings_row")
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 5. About & Legal
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RelaySectionEyebrow("About")
                                 RelaySolidCard(
-                                    containerColor = aboutBg,
-                                    borderColor = aboutBorder
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
                                 ) {
-                                    RelayGroupedRow(
-                                        icon = Icons.Outlined.Info,
-                                        title = "About RelayDo",
-                                        subtitle = "v${BuildConfig.VERSION_NAME} • Privacy Policy, Terms & Developer",
-                                        iconTint = MaterialTheme.colorScheme.secondary,
-                                        onClick = onOpenAbout,
-                                        trailing = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ChevronRight,
-                                                contentDescription = "Open About",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("settings_about_row")
-                                    )
+                                    RelaySearchHighlightBox(
+                                        highlighted = highlightedOption == "about",
+                                        modifier = Modifier.bringIntoViewRequester(aboutReq)
+                                    ) {
+                                        RelayGroupedRow(
+                                            icon = Icons.Outlined.Info,
+                                            title = "About RelayDo",
+                                            subtitle = "v${BuildConfig.VERSION_NAME} • Privacy Policy, Terms & Developer",
+                                            iconTint = MaterialTheme.colorScheme.secondary,
+                                            onClick = onOpenAbout,
+                                            trailing = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = "Open About",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("settings_about_row")
+                                        )
+                                    }
                                 }
                             }
 

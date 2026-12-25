@@ -17,18 +17,27 @@ enum class TaskFilter(val label: String) {
     ALL("All")
 }
 
+enum class TaskSortOption(val label: String) {
+    DUE_SOONEST("Due soonest"),
+    PRIORITY("Priority"),
+    NEWEST("Newest"),
+    PERSON("Person")
+}
+
 @Immutable
 data class TaskFilterCriteria(
     val status: TaskFilter = TaskFilter.ACTIVE,
     val category: TaskCategory? = null,
     val importance: TaskImportance? = null,
-    val searchQuery: String = ""
+    val searchQuery: String = "",
+    val sortOption: TaskSortOption = TaskSortOption.DUE_SOONEST
 ) {
     val activeFilterCount: Int
         get() = listOfNotNull(
             if (status != TaskFilter.ACTIVE) status else null,
             category,
-            importance
+            importance,
+            if (sortOption != TaskSortOption.DUE_SOONEST) sortOption else null
         ).size
 }
 
@@ -44,7 +53,9 @@ object TaskAccessPolicy {
     fun remainingNudgeCooldownMs(task: SharedTask, nowMillis: Long): Long {
         val lastMillis = task.lastNudgeAt?.toDate()?.time ?: return 0L
         val elapsed = nowMillis - lastMillis
-        if (elapsed < 0L || elapsed >= NUDGE_COOLDOWN_MS) return 0L
+        // Guard against minor clock skew where device time lags slightly behind serverTimestamp
+        if (elapsed < 0L) return NUDGE_COOLDOWN_MS
+        if (elapsed >= NUDGE_COOLDOWN_MS) return 0L
         return (NUDGE_COOLDOWN_MS - elapsed).coerceAtLeast(0L)
     }
 
@@ -61,8 +72,8 @@ object TaskAccessPolicy {
         declinedCount: Int,
         lastResolvedWasDeclined: Boolean
     ): Boolean {
-        if (declinedCount >= MAX_RESCHEDULE_REQUESTS.toInt()) return true
-        return task.rescheduleCount >= MAX_RESCHEDULE_REQUESTS && lastResolvedWasDeclined
+        if (task.rescheduleCount >= MAX_RESCHEDULE_REQUESTS) return true
+        return declinedCount >= MAX_RESCHEDULE_REQUESTS.toInt() && lastResolvedWasDeclined
     }
 
     fun hasReachedExtensionLimit(
@@ -210,6 +221,26 @@ object TaskAccessPolicy {
                 task.assignerName.contains(q, ignoreCase = true) ||
                 task.assigneeName.contains(q, ignoreCase = true)
             statusMatches && catMatches && impMatches && searchMatches
+        }.let { filtered ->
+            sortTasks(filtered, criteria.sortOption)
         }
+    }
+
+    fun sortTasks(
+        tasks: List<SharedTask>,
+        sortOption: TaskSortOption,
+        preferAssigneeName: Boolean = false
+    ): List<SharedTask> = when (sortOption) {
+        TaskSortOption.DUE_SOONEST -> tasks.sortedBy { it.dueMillis().takeIf { d -> d > 0L } ?: Long.MAX_VALUE }
+        TaskSortOption.PRIORITY -> tasks.sortedWith(
+            compareBy<SharedTask> { it.importanceEnum().ordinal }
+                .thenBy { it.dueMillis().takeIf { d -> d > 0L } ?: Long.MAX_VALUE }
+        )
+        TaskSortOption.NEWEST -> tasks.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        TaskSortOption.PERSON -> tasks.sortedWith(
+            compareBy<SharedTask> {
+                (if (preferAssigneeName) it.assigneeName else it.assignerName).lowercase()
+            }.thenBy { it.dueMillis().takeIf { d -> d > 0L } ?: Long.MAX_VALUE }
+        )
     }
 }

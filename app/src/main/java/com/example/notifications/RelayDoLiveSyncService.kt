@@ -9,6 +9,7 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.RelayDoApplication
+import com.example.data.logging.RelayDiagnostics
 import com.example.domain.model.ActivityEvent
 import com.example.domain.model.SharedTask
 import com.example.ui.theme.ThemePreferencesStore
@@ -38,12 +39,15 @@ class RelayDoLiveSyncService : Service() {
     private var tasksRegistration: ListenerRegistration? = null
     private var listeningUid: String? = null
 
-    private var groupsLoaded = false
-    private var activeGroupIds: Set<String> = emptySet()
-    private var latestAssignedTasks: List<SharedTask> = emptyList()
+    private val stateLock = Any()
+    @Volatile private var groupsLoaded = false
+    @Volatile private var activeGroupIds: Set<String> = emptySet()
+    @Volatile private var latestAssignedTasks: List<SharedTask> = emptyList()
 
     private val serviceScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            RelayDiagnostics.recordError("RelayDoLiveSyncService", "Unhandled sync error", t)
+        }
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -120,18 +124,20 @@ class RelayDoLiveSyncService : Service() {
                 if (error != null || snapshot == null) return@addSnapshotListener
                 serviceScope.launch {
                     val nextGroupIds = snapshot.documents.map { it.id }.toSet()
-                    activeGroupIds = nextGroupIds
-                    groupsLoaded = true
-                    val currentTasks = latestAssignedTasks
-                    if (currentTasks.isNotEmpty()) {
-                        syncAlarmsAndWidgetsLocked(currentTasks, nextGroupIds, loaded = true)
+                    val currentTasks: List<SharedTask>
+                    synchronized(stateLock) {
+                        activeGroupIds = nextGroupIds
+                        groupsLoaded = true
+                        currentTasks = latestAssignedTasks
                     }
+                    syncAlarmsAndWidgetsLocked(currentTasks, nextGroupIds, loaded = true)
                 }
             }
 
-        // 2. Live listener for incoming activity alerts
+        // 2. Live listener for incoming activity alerts (bounded to cap RAM/cost)
         activityRegistration = db.collection("activity")
             .whereEqualTo("recipientUid", uid)
+            .limit(150)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
                 serviceScope.launch {
@@ -153,9 +159,10 @@ class RelayDoLiveSyncService : Service() {
                 }
             }
 
-        // 3. Live listener for assigned tasks + automatic widget synchronization
+        // 3. Live listener for assigned tasks + automatic widget synchronization (bounded to cap RAM/cost)
         tasksRegistration = db.collection("tasks")
             .whereEqualTo("assigneeId", uid)
+            .limit(250)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
                 serviceScope.launch {
@@ -163,8 +170,14 @@ class RelayDoLiveSyncService : Service() {
                         SharedTask::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).filter { !it.deleted }
-                    latestAssignedTasks = tasks
-                    syncAlarmsAndWidgetsLocked(tasks, activeGroupIds, groupsLoaded)
+                    val groupIdsSnap: Set<String>
+                    val loadedSnap: Boolean
+                    synchronized(stateLock) {
+                        latestAssignedTasks = tasks
+                        groupIdsSnap = activeGroupIds
+                        loadedSnap = groupsLoaded
+                    }
+                    syncAlarmsAndWidgetsLocked(tasks, groupIdsSnap, loadedSnap)
                 }
             }
     }
@@ -175,25 +188,24 @@ class RelayDoLiveSyncService : Service() {
         groupIds: Set<String>,
         loaded: Boolean
     ) {
+        // Wait until team membership loads so left-team tasks never trigger overdue alarms or flicker widgets
+        if (!loaded) return
         OverdueReminderScheduler.syncAssignedTasks(
             context = applicationContext,
             assignedTasks = tasks,
             activeGroupIds = groupIds,
-            groupsLoaded = loaded
+            groupsLoaded = true
         )
         OverdueReminderScheduler.checkAndFireDueNow(applicationContext)
-        // Wait until groups finish loading so we don't flash an unfiltered widget list and rebind twice.
-        if (loaded) {
-            val changed = WidgetSnapshotStore.saveFromAssignedTasks(
-                context = applicationContext,
-                assignedTasks = tasks,
-                activeGroupIds = groupIds,
-                groupsLoaded = true,
-                teamsCount = groupIds.size
-            )
-            if (changed) {
-                RelayDoWidgetUpdater.updateAll(applicationContext, force = false)
-            }
+        val changed = WidgetSnapshotStore.saveFromAssignedTasks(
+            context = applicationContext,
+            assignedTasks = tasks,
+            activeGroupIds = groupIds,
+            groupsLoaded = true,
+            teamsCount = groupIds.size
+        )
+        if (changed) {
+            RelayDoWidgetUpdater.updateAll(applicationContext, force = false)
         }
     }
 

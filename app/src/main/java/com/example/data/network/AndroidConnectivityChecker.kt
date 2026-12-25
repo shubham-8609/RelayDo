@@ -8,6 +8,7 @@ import com.example.domain.repository.ConnectivityChecker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Reactive [ConnectivityManager] monitor tracking active internet connectivity across Wi-Fi/cellular
@@ -21,26 +22,38 @@ class AndroidConnectivityChecker(context: Context) : ConnectivityChecker {
     private val _isOnline = MutableStateFlow(computeConnected())
     override val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val registered = AtomicBoolean(false)
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _isOnline.value = true
+        }
+
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: NetworkCapabilities
+        ) {
+            _isOnline.value = hasUsableInternet(networkCapabilities)
+        }
+
+        override fun onLost(network: Network) {
+            _isOnline.value = computeConnected()
+        }
+    }
+
     init {
         runCatching {
-            connectivityManager?.registerDefaultNetworkCallback(
-                object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
-                        _isOnline.value = true
-                    }
+            val cm = connectivityManager
+            if (cm != null && registered.compareAndSet(false, true)) {
+                cm.registerDefaultNetworkCallback(networkCallback)
+            }
+        }.onFailure {
+            registered.set(false)
+        }
+    }
 
-                    override fun onCapabilitiesChanged(
-                        network: Network,
-                        networkCapabilities: NetworkCapabilities
-                    ) {
-                        _isOnline.value = hasUsableInternet(networkCapabilities)
-                    }
-
-                    override fun onLost(network: Network) {
-                        _isOnline.value = computeConnected()
-                    }
-                }
-            )
+    override fun unregister() {
+        if (registered.compareAndSet(true, false)) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         }
     }
 
@@ -48,6 +61,18 @@ class AndroidConnectivityChecker(context: Context) : ConnectivityChecker {
         val connected = computeConnected()
         _isOnline.value = connected
         return connected
+    }
+
+    companion object {
+        /** One-shot synchronous connectivity check that never registers or leaks a NetworkCallback. */
+        fun isConnectedOnce(context: Context): Boolean {
+            val cm = context.applicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
     }
 
     private fun computeConnected(): Boolean {

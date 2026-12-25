@@ -7,28 +7,47 @@ import android.os.Build
 import android.os.Bundle
 import com.example.MainActivity
 import com.example.domain.share.SharePayloadParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Lightweight Share-Sheet trampoline ("Relay This").
- * Immediately parses shared text/URLs and copies any shared image into private cache while
- * FLAG_GRANT_READ_URI_PERMISSION is valid, stores the draft, then launches MainActivity cleanly.
+ * Parses shared text/URLs and copies any shared image into private cache on Dispatchers.IO
+ * while keeping the Activity alive until FLAG_GRANT_READ_URI_PERMISSION copy finishes,
+ * preventing Main-thread ANRs on slow/cloud content providers.
  */
 class ShareRelayActivity : Activity() {
 
+    private val shareScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleShareIntent(intent)
-        val launchMain = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_HAS_SHARE_DRAFT, true)
+        val incoming = intent
+        shareScope.launch {
+            withContext(Dispatchers.IO) {
+                handleShareIntent(incoming)
+            }
+            val launchMain = Intent(this@ShareRelayActivity, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_HAS_SHARE_DRAFT, true)
+            }
+            startActivity(launchMain)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+            }
+            finish()
         }
-        startActivity(launchMain)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
-        }
-        finish()
+    }
+
+    override fun onDestroy() {
+        shareScope.cancel()
+        super.onDestroy()
     }
 
     private fun handleShareIntent(incoming: Intent?) {
@@ -45,17 +64,18 @@ class ShareRelayActivity : Activity() {
                 @Suppress("DEPRECATION")
                 incoming.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
             }
-            streamUri?.let { ShareDraftStore.copySharedImageToCache(this, it) }
+            streamUri?.let { ShareDraftStore.copySharedImageToCache(applicationContext, it) }
         } else null
 
         val draft = ShareTaskDraft(
             title = parsed.title.ifBlank { if (imagePath != null) "Review screenshot" else "" },
             description = parsed.description,
             imagePath = imagePath,
-            detectedUrl = parsed.detectedUrl
+            detectedUrl = parsed.detectedUrl,
+            isScreenshotOnly = parsed.title.isBlank() && imagePath != null
         )
         if (draft.hasContent()) {
-            ShareDraftStore.save(this, draft)
+            ShareDraftStore.save(applicationContext, draft)
         }
     }
 

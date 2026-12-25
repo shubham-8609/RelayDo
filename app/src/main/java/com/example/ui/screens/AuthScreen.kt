@@ -171,13 +171,20 @@ private val LANDING_SLIDES = listOf(
 @Composable
 fun AuthScreen(
     pendingInviteCode: String?,
+    connectivityChecker: com.example.domain.repository.ConnectivityChecker? = null,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val connectivityChecker = remember(context) { AndroidConnectivityChecker(context) }
-    val isOnline by connectivityChecker.isOnline.collectAsStateWithLifecycle()
+    val ownedChecker = remember(context, connectivityChecker) {
+        if (connectivityChecker == null) AndroidConnectivityChecker(context) else null
+    }
+    val resolvedChecker = connectivityChecker ?: ownedChecker!!
+    androidx.compose.runtime.DisposableEffect(ownedChecker) {
+        onDispose { ownedChecker?.unregister() }
+    }
+    val isOnline by resolvedChecker.isOnline.collectAsStateWithLifecycle()
 
     var isLoading by remember { mutableStateOf(false) }
     var autoChecking by remember { mutableStateOf(true) }
@@ -197,7 +204,8 @@ fun AuthScreen(
             onUnauthenticated = {
                 autoChecking = false
             },
-            scope = scope
+            scope = scope,
+            connectivityChecker = resolvedChecker
         )
     }
 
@@ -517,7 +525,7 @@ fun AuthScreen(
 
                     Button(
                         onClick = {
-                            if (!connectivityChecker.isCurrentlyConnected()) {
+                            if (!resolvedChecker.isCurrentlyConnected()) {
                                 slowConnectionMessage = null
                                 isLoading = false
                                 errorMessage = "No internet connection. Connect to Wi-Fi or mobile data and try again."
@@ -546,10 +554,11 @@ fun AuthScreen(
                                 },
                                 onSlowConnection = {
                                     slowConnectionMessage = "Internet connection is slow — still signing in…"
-                                }
+                                },
+                                connectivityChecker = resolvedChecker
                             )
                         },
-                        enabled = !isLoading,
+                        enabled = !isLoading && !autoChecking,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -773,7 +782,7 @@ private fun LandingTeamsWebStage() {
         val scanY = qrTop + 4f + (qrS - 8f) * pulse
         drawLine(primary, Offset(qrLeft + 3f, scanY), Offset(qrLeft + qrS - 3f, scanY), 2.5f, StrokeCap.Round)
 
-        val boldLabel = TextStyle(fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = onSurface)
+        val boldLabel = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = onSurface)
         val chipLabel = TextStyle(fontSize = 8.8.sp, fontWeight = FontWeight.Bold, color = onPrimaryContainer)
         drawLandingText(textMeasurer, "Launch Squad • K7M2XP", Offset(qrLeft + qrS + 14f, pillTop + pillH * 0.20f), boldLabel)
         drawRoundRect(primaryContainer, Offset(qrLeft + qrS + 14f, pillTop + pillH * 0.54f), Size(pillW * 0.56f, pillH * 0.30f), CornerRadius(10f, 10f))
@@ -833,12 +842,12 @@ private fun LandingAssignInteractiveStage() {
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(Icons.Outlined.Schedule, contentDescription = null, tint = prioColor, modifier = Modifier.size(11.dp))
-                            Text(dueLabel, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
+                            Text(dueLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
                         }
                     }
                 }
 
-                Text("Tap a priority to preview:", fontSize = 10.sp, color = scheme.onSurfaceVariant)
+                Text("Tap a priority to preview:", fontSize = 11.sp, color = scheme.onSurfaceVariant)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -857,7 +866,7 @@ private fun LandingAssignInteractiveStage() {
                             Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                                 Text(
                                     text = label,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (active) Color.White else scheme.onSurfaceVariant
                                 )
@@ -972,7 +981,7 @@ private fun LandingAlertsRadarStage() {
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Review launch slides", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = scheme.onSurface, maxLines = 1)
-                        Text("Due 5:00 PM • Instant lockscreen alert", fontSize = 10.sp, color = scheme.primary, maxLines = 1)
+                        Text("Due 5:00 PM • Instant lockscreen alert", fontSize = 11.sp, color = scheme.primary, maxLines = 1)
                     }
                 }
             }
@@ -984,7 +993,7 @@ private fun LandingAlertsRadarStage() {
             ) {
                 Text(
                     text = "Manual nudge • 1-minute smart cooldown",
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -1043,7 +1052,7 @@ private fun LandingLoopInteractiveStage() {
                                 extensionCount > 0 -> "Time request $extensionCount/2 sent to assigner"
                                 else -> "Tap Complete or ask for +30m below"
                             },
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = if (completed) relaySuccessColor() else scheme.onSurfaceVariant,
                             maxLines = 1
                         )
@@ -1086,7 +1095,7 @@ private fun LandingLoopInteractiveStage() {
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (completed) "Done!" else "Complete",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -1118,7 +1127,7 @@ private fun LandingLoopInteractiveStage() {
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (maxReached) "Limit (2/2)" else "Ask +30m",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (maxReached) scheme.onSurfaceVariant else scheme.onTertiaryContainer
                             )
@@ -1170,7 +1179,7 @@ private fun LandingWidgetInteractiveStage() {
                     ) {
                         Text(
                             text = if (doneTop) "Reset" else "2 teams",
-                            fontSize = 9.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.primary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1197,7 +1206,7 @@ private fun LandingWidgetInteractiveStage() {
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (lbl == "Active") scheme.primary else scheme.onSurface)
-                                Text(lbl, fontSize = 9.sp, color = scheme.onSurfaceVariant)
+                                Text(lbl, fontSize = 11.sp, color = scheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -1225,14 +1234,14 @@ private fun LandingWidgetInteractiveStage() {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (doneTop) "Checked off from Home!" else "Send invoice PDF",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.onSurface,
                                 maxLines = 1
                             )
                             Text(
                                 text = if (doneTop) "Tap Reset to try again" else "Tap check to complete in-place",
-                                fontSize = 9.sp,
+                                fontSize = 11.sp,
                                 color = scheme.onSurfaceVariant,
                                 maxLines = 1
                             )
@@ -1304,7 +1313,7 @@ private fun LandingThemesInteractiveStage() {
             ) {
                 Text(
                     text = if (glassMode) "Glass Pill" else "Solid Bar",
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = activeAccent,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1335,7 +1344,7 @@ private fun LandingThemesInteractiveStage() {
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Sprint review done", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = scheme.onSurface)
-                    Text("Live theme adapts instantly", fontSize = 9.5.sp, color = scheme.onSurfaceVariant)
+                    Text("Live theme adapts instantly", fontSize = 11.sp, color = scheme.onSurfaceVariant)
                 }
             }
         }
@@ -1376,7 +1385,7 @@ private fun LandingThemesInteractiveStage() {
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             Text(
                                 text = lbl,
-                                fontSize = 9.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = if (active) Color.White else scheme.onSurfaceVariant
                             )

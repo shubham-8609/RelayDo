@@ -13,6 +13,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -39,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
@@ -48,11 +49,16 @@ import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +67,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +85,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.ui.components.LocalAdaptiveLayout
 import com.example.ui.components.RelayCardDivider
@@ -88,6 +98,7 @@ import com.example.ui.components.RelayPredictiveBackContainer
 import com.example.ui.components.RelayPrimaryButton
 import com.example.ui.components.RelaySectionEyebrow
 import com.example.ui.components.RelaySolidCard
+import com.example.ui.theme.ProvideRelayScaledDensity
 import com.example.ui.theme.RelayTypeTokens
 
 private const val DEV_NAME = "Shubham Gupta"
@@ -100,11 +111,14 @@ private const val POLICY_UPDATED_DATE = "December 19, 2026"
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
+    userEmail: String? = null,
     onFeedback: (String) -> Unit = {},
+    onDeleteAccount: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     val versionLabel = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
     val predefinedSupportMessage = buildString {
@@ -219,15 +233,7 @@ fun AboutScreen(
                                 title = DEV_NAME,
                                 subtitle = "Independent Android Developer • Creator of RelayDo",
                                 iconTint = MaterialTheme.colorScheme.primary,
-                                onClick = { openExternalUrl(context, DEV_GITHUB_URL, onFeedback) }
-                            )
-                            RelayCardDivider()
-                            RelayGroupedRow(
-                                icon = Icons.Outlined.Code,
-                                title = "GitHub",
-                                subtitle = "github.com/shubham-8609",
-                                iconTint = MaterialTheme.colorScheme.onSurface,
-                                onClick = { openExternalUrl(context, DEV_GITHUB_URL, onFeedback) }
+                                showChevron = false
                             )
                             RelayCardDivider()
                             RelayGroupedRow(
@@ -351,14 +357,18 @@ fun AboutScreen(
                                 copyPlainText(context, "RelayDo Data Deletion Policy", DATA_DELETION_TEXT)
                                 onFeedback("Data deletion details copied")
                             },
-                            extraActionLabel = "Request Deletion by Email",
+                            extraActionLabel = if (onDeleteAccount != null) "Delete Account Now" else "Request Deletion by Email",
                             onExtraAction = {
-                                openSupportEmail(
-                                    context = context,
-                                    subject = "RelayDo Account & Data Deletion Request",
-                                    body = "Hi Shubham,\n\nPlease permanently delete my RelayDo account and associated personal data (profile, tasks, and push token).\n\nSigned-in Google Email: \nApp Version: $versionLabel\n",
-                                    onFeedback = onFeedback
-                                )
+                                if (onDeleteAccount != null) {
+                                    showDeleteConfirm = true
+                                } else {
+                                    openSupportEmail(
+                                        context = context,
+                                        subject = "RelayDo Account & Data Deletion Request",
+                                        body = "Hi Shubham,\n\nPlease permanently delete my RelayDo account and associated personal data (profile, tasks, and push token).\n\nSigned-in Google Email: \nApp Version: $versionLabel\n",
+                                        onFeedback = onFeedback
+                                    )
+                                }
                             }
                         )
                         AboutDocumentCard(
@@ -384,6 +394,183 @@ fun AboutScreen(
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
                     )
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm && onDeleteAccount != null) {
+        val confirmPhrase = remember(userEmail) {
+            userEmail?.trim()?.takeIf { it.isNotEmpty() } ?: "DELETE"
+        }
+        DeleteAccountVerificationDialog(
+            confirmPhrase = confirmPhrase,
+            isEmailPhrase = !userEmail.isNullOrBlank(),
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteAccount()
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
+}
+
+/**
+ * GitHub-style danger-zone confirmation modal requiring the user to type their exact email
+ * (or "DELETE" if unavailable) before enabling account deletion.
+ */
+@Composable
+private fun DeleteAccountVerificationDialog(
+    confirmPhrase: String,
+    isEmailPhrase: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var typedValue by rememberSaveable(confirmPhrase) { mutableStateOf("") }
+    val matches = typedValue.trim().equals(confirmPhrase, ignoreCase = isEmailPhrase)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ProvideRelayScaledDensity(contentColor = MaterialTheme.colorScheme.onSurface) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 24.dp,
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Header row (title + close button)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Delete RelayDo account",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_account_close_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    RelayCardDivider()
+
+                    // Centered icon & account identifier (mirrors GitHub confirmation card)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Text(
+                            text = confirmPhrase,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "This permanently deletes your profile, push token, and local reminders. This action cannot be undone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    RelayCardDivider()
+
+                    // Confirmation input & disabled-until-matched destructive button
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "To confirm, type \"$confirmPhrase\" in the box below",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedTextField(
+                            value = typedValue,
+                            onValueChange = { typedValue = it },
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = confirmPhrase,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            isError = typedValue.isNotEmpty() && !matches,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = if (matches) MaterialTheme.colorScheme.error else Color(0xFFD95B2B),
+                                unfocusedBorderColor = if (matches) MaterialTheme.colorScheme.error else Color(0xFFB34C24),
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("delete_account_confirm_input")
+                        )
+                        Button(
+                            onClick = onConfirm,
+                            enabled = matches,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                disabledContentColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("delete_account_confirm_button")
+                        ) {
+                            Text(
+                                text = "Delete this account",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -539,18 +726,6 @@ private fun AboutDocumentCard(
     }
 }
 
-private fun openExternalUrl(context: Context, url: String, onFeedback: (String) -> Unit) {
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }.onFailure {
-        copyPlainText(context, "RelayDo Link", url)
-        onFeedback("Copied $url")
-    }
-}
-
 private fun openTelegramWithMessage(context: Context, message: String, onFeedback: (String) -> Unit) {
     val encoded = Uri.encode(message)
     val url = "$DEV_TELEGRAM_URL?text=$encoded"
@@ -665,7 +840,7 @@ Android Permissions Explained:
 • POST_NOTIFICATIONS: Deliver assigned-task alerts, nudges, and reminders.
 • CAMERA (Optional): On-device QR code scanning to join teams (no images saved or uploaded).
 • READ_CALENDAR / WRITE_CALENDAR (Optional): On-device two-way sync and conflict warnings when Google Calendar Sync is enabled.
-• SCHEDULE_EXACT_ALARM / RECEIVE_BOOT_COMPLETED: Fire persistent overdue nudges on time and restore alarms after reboot.
+• RECEIVE_BOOT_COMPLETED: Re-arms local overdue reminders (inexact AlarmManager) and WorkManager checks after device reboot.
 • FOREGROUND_SERVICE_REMOTE_MESSAGING: Optional Always-On Instant Sync toggle in Settings.
 • WAKE_LOCK / VIBRATE: Brief notification wakeup and haptic alert feedback.
 """.trimIndent()
@@ -673,11 +848,11 @@ Android Permissions Explained:
 private val DATA_DELETION_TEXT = """
 Account & Data Deletion Policy
 
-You can request permanent deletion of your RelayDo account and associated personal data at any time:
+You can permanently delete your RelayDo account and personal profile data right inside the app or by email:
 
-1. Signing out clears local reminders, notification caches, and home-screen widget snapshots on your device immediately.
-2. To permanently delete your Firebase Auth account, user profile document, FCM token, and personal data references, tap "Request Deletion by Email" below or email $DEV_EMAIL from your registered Google address.
-3. Requests are processed within 30 days. Shared team task records may be anonymized where required to preserve teammates' historical audit logs.
+1. Use "Delete Account Now" inside this card to immediately delete your user profile document, clear your push token, cancel all local reminders, and remove your Firebase Auth account (Google may ask for a fresh sign-in for security).
+2. Signing out clears local reminders, notification caches, Calendar bindings, share drafts, and home-screen widget snapshots immediately.
+3. Alternatively, email $DEV_EMAIL from your registered Google address to request removal within 30 days. Shared team task records may be anonymized to preserve teammates' historical audit logs.
 """.trimIndent()
 
 private val OPEN_SOURCE_LICENSES_TEXT = """
@@ -686,6 +861,7 @@ RelayDo incorporates open-source software licensed under Apache 2.0 / MIT:
 • Jetpack Compose, Material 3, AndroidX Lifecycle, WorkManager & ProfileInstaller (Apache 2.0)
 • Kotlin & kotlinx.coroutines (Apache 2.0)
 • Google Firebase Auth, Cloud Firestore & Messaging (Apache 2.0)
+• Google Play Services ML Kit Text Recognition (on-device OCR, Apache 2.0 / Google APIs ToS)
 • AndroidX Credentials & Google Identity (Apache 2.0)
 • Coil Image Loading (Apache 2.0)
 • ZXing Core QR Engine (Apache 2.0)

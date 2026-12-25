@@ -53,11 +53,22 @@
 -keep class com.example.notifications.RelayDoFirebaseMessagingService { *; }
 -keep class com.example.notifications.RelayDoLiveSyncService { *; }
 -keep class com.example.notifications.OverdueNudgeReceiver { *; }
+-keep class com.example.notifications.NotificationActionReceiver { *; }
 -keep class com.example.notifications.BootRescheduleReceiver { *; }
+-keep class com.example.integrations.calendar.CalendarSyncWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 -keep class com.example.widget.WidgetSyncWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class com.example.widget.RelayDoSummaryWidgetProvider { *; }
+
+# Strip verbose/debug/info logs from release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
 
 # ------------------------------------------------------------------------------
 # Kotlin Coroutines & Compose Runtime Safety

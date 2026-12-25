@@ -57,11 +57,20 @@ class WidgetSyncWorker(
             if (task != null) {
                 val repo = appContainer?.taskBoardRepository ?: RelayDoRepository(db)
                 val completeResult = repo.completeTask(task)
-                if (completeResult.isFailure && runAttemptCount < 3) {
-                    Log.w(TAG, "Widget completion deferred for retry: ${completeResult.exceptionOrNull()?.message}")
-                    return Result.retry()
+                if (completeResult.isFailure) {
+                    if (runAttemptCount < 3) {
+                        Log.w(TAG, "Widget completion deferred for retry: ${completeResult.exceptionOrNull()?.message}")
+                        return Result.retry()
+                    }
+                    // Do not cancel the overdue reminder when completion permanently fails
+                    com.example.data.logging.RelayDiagnostics.recordError(
+                        TAG,
+                        "Widget completion failed permanently for ${task.id}",
+                        completeResult.exceptionOrNull()
+                    )
+                } else {
+                    OverdueReminderScheduler.cancelReminder(applicationContext, task.id)
                 }
-                OverdueReminderScheduler.cancelReminder(applicationContext, task.id)
             }
         }
 
@@ -74,6 +83,7 @@ class WidgetSyncWorker(
 
             val assignedSnap = db.collection("tasks")
                 .whereEqualTo("assigneeId", uid)
+                .limit(250)
                 .get()
                 .await()
             val assignedTasks = assignedSnap.documents.mapNotNull { doc ->
@@ -166,6 +176,27 @@ class WidgetSyncWorker(
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 "relaydo_widget_complete_${item.id}",
+                ExistingWorkPolicy.KEEP,
+                req
+            )
+        }
+
+        fun enqueueCompleteTaskById(context: Context, taskId: String) {
+            if (taskId.isBlank()) return
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val input = Data.Builder()
+                .putString(KEY_MODE, MODE_COMPLETE)
+                .putString(KEY_TASK_ID, taskId)
+                .build()
+            val req = OneTimeWorkRequestBuilder<WidgetSyncWorker>()
+                .setInputData(input)
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                "relaydo_widget_complete_$taskId",
                 ExistingWorkPolicy.KEEP,
                 req
             )

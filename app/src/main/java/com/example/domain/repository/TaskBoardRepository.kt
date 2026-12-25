@@ -31,6 +31,13 @@ interface TaskBoardRepository {
 
     suspend fun syncCurrentUserProfile(): Result<Unit>
     suspend fun updateFcmToken(token: String): Result<Unit> = Result.success(Unit)
+    suspend fun updateNotificationPrefs(
+        quietHoursEnabled: Boolean,
+        quietHoursStartHour: Int,
+        quietHoursEndHour: Int,
+        utcOffsetMinutes: Int
+    ): Result<Unit> = Result.success(Unit)
+    suspend fun deleteCurrentUserAccount(): Result<Unit> = Result.success(Unit)
 
     // --- Teams & Invites ---
 
@@ -38,6 +45,12 @@ interface TaskBoardRepository {
         name: String,
         type: GroupType
     ): Result<TaskGroup>
+
+    suspend fun updateGroupDetails(
+        group: TaskGroup,
+        newName: String,
+        newAccentIndex: Int
+    ): Result<Unit> = Result.success(Unit)
 
     suspend fun revokeInviteLink(group: TaskGroup): Result<Unit>
     suspend fun regenerateInviteLink(group: TaskGroup): Result<String>

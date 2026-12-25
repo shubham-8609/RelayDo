@@ -13,7 +13,7 @@ data class CalendarSyncSettings(
     val selectedCalendarId: Long? = null,
     val selectedCalendarName: String = "",
     val defaultDurationMinutes: Int = 30,
-    val defaultReminderMinutes: Int = 15,
+    val defaultReminderMinutes: Int = 0, // Alert right at event start (30 min before task due time)
     val conflictCheckEnabled: Boolean = true,
     val syncSentTasksToo: Boolean = false,
     val keepCompletedWithCheckmark: Boolean = true
@@ -42,7 +42,7 @@ class CalendarPreferencesStore(context: Context) {
         selectedCalendarId = prefs.getLong(KEY_CALENDAR_ID, -1L).takeIf { it > 0L },
         selectedCalendarName = prefs.getString(KEY_CALENDAR_NAME, "").orEmpty(),
         defaultDurationMinutes = prefs.getInt(KEY_DURATION_MIN, 30).coerceIn(15, 120),
-        defaultReminderMinutes = prefs.getInt(KEY_REMINDER_MIN, 15).coerceIn(0, 120),
+        defaultReminderMinutes = prefs.getInt(KEY_REMINDER_MIN, 0).coerceIn(0, 120),
         conflictCheckEnabled = prefs.getBoolean(KEY_CONFLICT_CHECK, true),
         syncSentTasksToo = prefs.getBoolean(KEY_SYNC_SENT, false),
         keepCompletedWithCheckmark = prefs.getBoolean(KEY_KEEP_COMPLETED, true)

@@ -1,13 +1,21 @@
 package com.example.ui.components
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -17,6 +25,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.LocalAppAppearance
 import com.example.ui.theme.LocalIsDarkTheme
 import com.kyant.backdrop.backdrops.LayerBackdrop
@@ -48,6 +59,35 @@ fun isLiquidGlassLensAvailable(context: Context): Boolean {
         Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
     }.getOrDefault(false)
     return !highContrast
+}
+
+/** Cached, lifecycle- & power-saver-aware wrapper around [isLiquidGlassLensAvailable] to avoid per-recomposition IPC. */
+@Composable
+fun rememberLiquidGlassLensAvailable(): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var available by remember(context) { mutableStateOf(isLiquidGlassLensAvailable(context)) }
+    DisposableEffect(context, lifecycleOwner) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                available = isLiquidGlassLensAvailable(context)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                available = isLiquidGlassLensAvailable(context)
+            }
+        }
+        runCatching {
+            context.registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    return available
 }
 
 @Composable
@@ -114,7 +154,8 @@ fun Modifier.liquidGlassSurface(
 
     val backdropShape = if (glassCornerRadius != null) RoundedRectangle(glassCornerRadius) else Capsule()
 
-    return if (backdrop != null && isLiquidGlassLensAvailable(context)) {
+    val lensAvailable = rememberLiquidGlassLensAvailable()
+    return if (backdrop != null && lensAvailable) {
         this
             .shadow(elevation, backdropShape, ambientColor = Color.Black.copy(alpha = 0.24f))
             .drawBackdrop(

@@ -65,16 +65,6 @@ enum class ColorStyle(val label: String, val subtitle: String) {
     }
 }
 
-enum class ColorSpec(val label: String, val description: String) {
-    SPEC_2025("Spec 2025", "2025 applies to Tonal spot, Neutral, Vibrant and Expressive"),
-    CLASSIC("Classic", "Standard Material 3 tonal contrast curves");
-
-    companion object {
-        fun fromName(raw: String?): ColorSpec =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SPEC_2025
-    }
-}
-
 enum class CardCornerStyle(val label: String, val dpBase: Float) {
     SHARP("Crisp", 14f),
     BALANCED("Balanced", 22f),
@@ -91,27 +81,35 @@ data class AppAppearanceState(
     val themeMode: ThemeMode = ThemeMode.AUTO,
     val colorPreset: ColorPreset = ColorPreset.DYNAMIC,
     val colorStyle: ColorStyle = ColorStyle.TONAL_SPOT,
-    val colorSpec: ColorSpec = ColorSpec.SPEC_2025,
     val interfaceScale: Float = 1.0f,
     val textScale: Float = 1.0f,
     val cardCornerStyle: CardCornerStyle = CardCornerStyle.BALANCED,
     val showCardBorders: Boolean = true,
     val showImportanceAccentBar: Boolean = true,
     val compactTaskCards: Boolean = false,
-    val hapticsEnabled: Boolean = true,
     val glassyNavBar: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
     val glassIntensity: Float = 1.0f,
-    val showNavLabels: Boolean = true,
-    val tabAnimationDurationMs: Int = 420,
     val showTopBarHistoryButton: Boolean = true,
     val useSystemFonts: Boolean = false,
     val swipeTabsEnabled: Boolean = true,
     val liveBackgroundSyncEnabled: Boolean = true,
     val useImagesEnabled: Boolean = true,
     val workManagerReminderEnabled: Boolean = false,
-    val workManagerIntervalHours: Int = 6
+    val workManagerIntervalHours: Int = 6,
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStartHour: Int = 22,
+    val quietHoursEndHour: Int = 7,
+    val preDueReminderMinutes: Int = 0
 ) {
+    fun isWithinQuietHours(hourOfDay: Int): Boolean {
+        if (!quietHoursEnabled || quietHoursStartHour == quietHoursEndHour) return false
+        return if (quietHoursStartHour < quietHoursEndHour) {
+            hourOfDay in quietHoursStartHour until quietHoursEndHour
+        } else {
+            hourOfDay >= quietHoursStartHour || hourOfDay < quietHoursEndHour
+        }
+    }
     val cardCornerRadius: Dp
         get() = when (cardCornerStyle) {
             CardCornerStyle.SHARP -> 14.dp
@@ -148,26 +146,26 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
         themeMode = ThemeMode.fromName(prefs.getString(KEY_THEME_MODE, null)),
         colorPreset = ColorPreset.fromName(prefs.getString(KEY_COLOR_PRESET, null)),
         colorStyle = ColorStyle.fromName(prefs.getString(KEY_COLOR_STYLE, null)),
-        colorSpec = ColorSpec.fromName(prefs.getString(KEY_COLOR_SPEC, null)),
         interfaceScale = prefs.getFloat(KEY_INTERFACE_SCALE, 1.0f).coerceIn(0.90f, 1.05f),
         textScale = prefs.getFloat(KEY_TEXT_SCALE, 1.0f).coerceIn(0.85f, 1.20f),
         cardCornerStyle = CardCornerStyle.fromName(prefs.getString(KEY_CARD_CORNER_STYLE, null)),
         showCardBorders = prefs.getBoolean(KEY_SHOW_CARD_BORDERS, true),
         showImportanceAccentBar = prefs.getBoolean(KEY_SHOW_IMPORTANCE_BAR, true),
         compactTaskCards = prefs.getBoolean(KEY_COMPACT_TASK_CARDS, false),
-        hapticsEnabled = prefs.getBoolean(KEY_HAPTICS_ENABLED, true),
         glassyNavBar = prefs.getBoolean(KEY_GLASSY_NAV, true),
         liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
         glassIntensity = prefs.getFloat(KEY_GLASS_INTENSITY, 1.0f).coerceIn(0.4f, 1.5f),
-        showNavLabels = prefs.getBoolean(KEY_SHOW_NAV_LABELS, true),
-        tabAnimationDurationMs = prefs.getInt(KEY_TAB_ANIM_DURATION_MS, 420).coerceIn(150, 800),
         showTopBarHistoryButton = prefs.getBoolean(KEY_SHOW_TOPBAR_HISTORY, true),
         useSystemFonts = prefs.getBoolean(KEY_USE_SYSTEM_FONTS, false),
         swipeTabsEnabled = prefs.getBoolean(KEY_SWIPE_TABS_ENABLED, true),
         liveBackgroundSyncEnabled = prefs.getBoolean(KEY_LIVE_BG_SYNC, true),
         useImagesEnabled = prefs.getBoolean(KEY_USE_IMAGES, true),
         workManagerReminderEnabled = prefs.getBoolean(KEY_WM_REMINDER_ENABLED, false),
-        workManagerIntervalHours = prefs.getInt(KEY_WM_INTERVAL_HOURS, 6).coerceIn(1, 24)
+        workManagerIntervalHours = prefs.getInt(KEY_WM_INTERVAL_HOURS, 6).coerceIn(1, 24),
+        quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false),
+        quietHoursStartHour = prefs.getInt(KEY_QUIET_HOURS_START, 22).coerceIn(0, 23),
+        quietHoursEndHour = prefs.getInt(KEY_QUIET_HOURS_END, 7).coerceIn(0, 23),
+        preDueReminderMinutes = prefs.getInt(KEY_PRE_DUE_REMINDER_MIN, 0).coerceIn(0, 120)
     )
 
     override fun update(transform: (AppAppearanceState) -> AppAppearanceState) {
@@ -176,8 +174,10 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
                 interfaceScale = it.interfaceScale.coerceIn(0.90f, 1.05f),
                 textScale = it.textScale.coerceIn(0.85f, 1.20f),
                 glassIntensity = it.glassIntensity.coerceIn(0.4f, 1.5f),
-                tabAnimationDurationMs = it.tabAnimationDurationMs.coerceIn(150, 800),
-                workManagerIntervalHours = it.workManagerIntervalHours.coerceIn(1, 24)
+                workManagerIntervalHours = it.workManagerIntervalHours.coerceIn(1, 24),
+                quietHoursStartHour = it.quietHoursStartHour.coerceIn(0, 23),
+                quietHoursEndHour = it.quietHoursEndHour.coerceIn(0, 23),
+                preDueReminderMinutes = it.preDueReminderMinutes.coerceIn(0, 120)
             )
         }
         _state.value = next
@@ -185,19 +185,15 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
             .putString(KEY_THEME_MODE, next.themeMode.name)
             .putString(KEY_COLOR_PRESET, next.colorPreset.name)
             .putString(KEY_COLOR_STYLE, next.colorStyle.name)
-            .putString(KEY_COLOR_SPEC, next.colorSpec.name)
             .putFloat(KEY_INTERFACE_SCALE, next.interfaceScale)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_CARD_CORNER_STYLE, next.cardCornerStyle.name)
             .putBoolean(KEY_SHOW_CARD_BORDERS, next.showCardBorders)
             .putBoolean(KEY_SHOW_IMPORTANCE_BAR, next.showImportanceAccentBar)
             .putBoolean(KEY_COMPACT_TASK_CARDS, next.compactTaskCards)
-            .putBoolean(KEY_HAPTICS_ENABLED, next.hapticsEnabled)
             .putBoolean(KEY_GLASSY_NAV, next.glassyNavBar)
             .putBoolean(KEY_LIQUID_GLASS, next.liquidGlassEnabled)
             .putFloat(KEY_GLASS_INTENSITY, next.glassIntensity)
-            .putBoolean(KEY_SHOW_NAV_LABELS, next.showNavLabels)
-            .putInt(KEY_TAB_ANIM_DURATION_MS, next.tabAnimationDurationMs)
             .putBoolean(KEY_SHOW_TOPBAR_HISTORY, next.showTopBarHistoryButton)
             .putBoolean(KEY_USE_SYSTEM_FONTS, next.useSystemFonts)
             .putBoolean(KEY_SWIPE_TABS_ENABLED, next.swipeTabsEnabled)
@@ -205,6 +201,10 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
             .putBoolean(KEY_USE_IMAGES, next.useImagesEnabled)
             .putBoolean(KEY_WM_REMINDER_ENABLED, next.workManagerReminderEnabled)
             .putInt(KEY_WM_INTERVAL_HOURS, next.workManagerIntervalHours)
+            .putBoolean(KEY_QUIET_HOURS_ENABLED, next.quietHoursEnabled)
+            .putInt(KEY_QUIET_HOURS_START, next.quietHoursStartHour)
+            .putInt(KEY_QUIET_HOURS_END, next.quietHoursEndHour)
+            .putInt(KEY_PRE_DUE_REMINDER_MIN, next.preDueReminderMinutes)
             .apply()
     }
 
@@ -213,19 +213,15 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_COLOR_PRESET = "color_preset"
         private const val KEY_COLOR_STYLE = "color_style"
-        private const val KEY_COLOR_SPEC = "color_spec"
         private const val KEY_INTERFACE_SCALE = "interface_scale"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_CARD_CORNER_STYLE = "card_corner_style"
         private const val KEY_SHOW_CARD_BORDERS = "show_card_borders"
         private const val KEY_SHOW_IMPORTANCE_BAR = "show_importance_bar"
         private const val KEY_COMPACT_TASK_CARDS = "compact_task_cards"
-        private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_GLASSY_NAV = "glassy_nav"
         private const val KEY_LIQUID_GLASS = "liquid_glass"
         private const val KEY_GLASS_INTENSITY = "glass_intensity"
-        private const val KEY_SHOW_NAV_LABELS = "show_nav_labels"
-        private const val KEY_TAB_ANIM_DURATION_MS = "tab_anim_duration_ms"
         private const val KEY_SHOW_TOPBAR_HISTORY = "show_topbar_history"
         private const val KEY_USE_SYSTEM_FONTS = "use_system_fonts"
         private const val KEY_SWIPE_TABS_ENABLED = "swipe_tabs_enabled"
@@ -233,5 +229,9 @@ class ThemePreferencesStore(context: Context) : AppearanceStore {
         private const val KEY_USE_IMAGES = "use_images"
         private const val KEY_WM_REMINDER_ENABLED = "wm_reminder_enabled"
         private const val KEY_WM_INTERVAL_HOURS = "wm_interval_hours"
+        private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+        private const val KEY_QUIET_HOURS_START = "quiet_hours_start_hour"
+        private const val KEY_QUIET_HOURS_END = "quiet_hours_end_hour"
+        private const val KEY_PRE_DUE_REMINDER_MIN = "pre_due_reminder_min"
     }
 }

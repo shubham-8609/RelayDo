@@ -101,6 +101,7 @@ import com.example.ui.components.ImportanceBadge
 import com.example.ui.components.LocalAdaptiveLayout
 import com.example.ui.components.RelayCardDivider
 import com.example.ui.components.RelayCheckbox
+import com.example.ui.components.RelayChip
 import com.example.ui.components.RelayConfirmDialog
 import com.example.ui.components.RelayEmptyStateScene
 import com.example.ui.components.RelayGroupedRow
@@ -908,6 +909,7 @@ private fun TeamActionsBottomSheet(
                                             if (canRemove) {
                                                 Modifier.combinedClickable(
                                                     onClick = {},
+                                                    onLongClickLabel = "Remove $memberName from team",
                                                     onLongClick = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         memberPendingRemoval = memberUid to memberName
@@ -962,6 +964,20 @@ private fun TeamActionsBottomSheet(
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    } else if (canRemove) {
+                                        IconButton(
+                                            onClick = { memberPendingRemoval = memberUid to memberName },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("remove_member_btn_$memberUid")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.PersonRemove,
+                                                contentDescription = "Remove $memberName",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
@@ -1084,14 +1100,17 @@ private fun copyGroupInviteCode(
 
 internal fun shareGroupInvite(context: Context, group: TaskGroup) {
     val shareBody = "Join my RelayDo ${group.groupType().label} \"${group.name}\"!\n\n" +
-        "Open RelayDo -> Teams -> Join via Code or QR and enter code: ${group.inviteCode}"
+        "Tap to join: relaydo://join/${group.inviteCode}\n" +
+        "Or open RelayDo → Teams → Join via Code or QR and enter: ${group.inviteCode}"
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         action = Intent.ACTION_SEND
         putExtra(Intent.EXTRA_SUBJECT, "Join ${group.name} on RelayDo")
         putExtra(Intent.EXTRA_TEXT, shareBody)
         type = "text/plain"
     }
-    context.startActivity(Intent.createChooser(sendIntent, "Share RelayDo Invite Code"))
+    runCatching {
+        context.startActivity(Intent.createChooser(sendIntent, "Share RelayDo Invite Code"))
+    }
 }
 
 @Composable
@@ -1107,6 +1126,7 @@ fun ActivityScreen(
 ) {
     val successColor = relaySuccessColor()
     val warningColor = relayWarningColor()
+    var showUnreadOnly by rememberSaveable { mutableStateOf(false) }
 
     AnimatedContent(
         targetState = when (activityState) {
@@ -1198,16 +1218,41 @@ fun ActivityScreen(
                     }
                 }
 
-                if (events.isEmpty()) {
+                if (events.isNotEmpty()) {
+                    item(key = "activity_filter_chips", contentType = "activity_filters") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RelayChip(
+                                selected = !showUnreadOnly,
+                                onClick = { showUnreadOnly = false },
+                                label = "All (${events.size})"
+                            )
+                            RelayChip(
+                                selected = showUnreadOnly,
+                                onClick = { showUnreadOnly = true },
+                                label = "Unread ($unreadCount)"
+                            )
+                        }
+                    }
+                }
+
+                val visibleEvents = if (showUnreadOnly) events.filter { !it.read } else events
+                if (visibleEvents.isEmpty()) {
                     item(key = "activity_empty", contentType = "empty_scene") {
                         RelayEmptyStateScene(
                             type = RelayIllustrationType.ACTIVITY_EMPTY,
-                            title = "No Alerts Yet",
-                            subtitle = "Task assignments, completion timestamps, refusals, and overdue nudges stream here in real time."
+                            title = if (showUnreadOnly && events.isNotEmpty()) "No Unread Alerts" else "No Alerts Yet",
+                            subtitle = if (showUnreadOnly && events.isNotEmpty()) {
+                                "You're caught up on every notification. Switch to All to review recent activity."
+                            } else {
+                                "Task assignments, completion timestamps, refusals, and overdue nudges stream here in real time."
+                            }
                         )
                     }
                 } else {
-                    items(events, key = { it.id }, contentType = { "activity_card" }) { event ->
+                    items(visibleEvents, key = { it.id }, contentType = { "activity_card" }) { event ->
                         val type = event.typeEnum()
                         val icon = when (type) {
                             ActivityEventType.TASK_ASSIGNED,
@@ -1319,7 +1364,7 @@ fun ActivityScreen(
                                     IconButton(
                                         onClick = { onDeleteEvent(event) },
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(48.dp)
                                             .testTag("delete_activity_${event.id}")
                                     ) {
                                         Icon(

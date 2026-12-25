@@ -29,4 +29,7 @@ interface BackgroundAlertCoordinator {
         teamsCount: Int
     ) {}
     fun clearAllOnSignOut()
+    suspend fun awaitClearAllOnSignOut() {
+        clearAllOnSignOut()
+    }
 }

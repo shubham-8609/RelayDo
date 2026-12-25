@@ -4,6 +4,7 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -78,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,6 +96,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -346,9 +349,7 @@ fun <T> RelaySegmentedBar(
                         .clip(itemShape)
                         .background(bg)
                         .clickable {
-                            if (appearance.hapticsEnabled) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(option)
                         },
                     contentAlignment = Alignment.Center
@@ -427,7 +428,7 @@ fun RelaySwitch(
     val appearance = LocalAppAppearance.current
     val haptics = LocalHapticFeedback.current
     val wrappedChange: (Boolean) -> Unit = { next ->
-        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onCheckedChange(next)
     }
 
@@ -456,7 +457,7 @@ fun RelayCheckCircle(
 
     val clickAction: (() -> Unit)? = onClick?.let { cb ->
         {
-            if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             cb()
         }
     }
@@ -498,7 +499,7 @@ fun RelayPrimaryButton(
     val appearance = LocalAppAppearance.current
     val haptics = LocalHapticFeedback.current
     val wrappedClick = {
-        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onClick()
     }
 
@@ -540,7 +541,7 @@ fun RelayTonalButton(
     val appearance = LocalAppAppearance.current
     val haptics = LocalHapticFeedback.current
     val wrappedClick = {
-        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onClick()
     }
 
@@ -581,7 +582,7 @@ fun RelayOutlinedButton(
     val appearance = LocalAppAppearance.current
     val haptics = LocalHapticFeedback.current
     val wrappedClick = {
-        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onClick()
     }
     OutlinedButton(
@@ -873,7 +874,7 @@ fun RelayFab(
     )
 
     val wrappedClick = {
-        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onClick()
     }
 
@@ -1208,5 +1209,94 @@ fun RelaySkeletonListFeed(
                 }
             }
         }
+    }
+}
+
+/**
+ * WhatsApp-style expandable description block:
+ * Collapses long multi-line task descriptions cleanly and shows a tappable "Read more" / "Show less"
+ * link inline directly beneath the truncated text only when it actually overflows.
+ */
+@Composable
+fun ExpandableDescriptionText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    collapsedMaxLines: Int = 2,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember(text) { mutableStateOf(false) }
+    var hasOverflow by remember(text) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.animateContentSize(animationSpec = tween(180)),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layoutResult ->
+                if (!expanded) {
+                    hasOverflow = layoutResult.hasVisualOverflow
+                }
+            }
+        )
+        if (hasOverflow || expanded) {
+            Text(
+                text = if (expanded) "Show less" else "Read more",
+                style = style.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 1.dp, horizontal = 2.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Smooth row-scoped highlight pulse for Settings search navigation.
+ * Highlights ONLY the matching option row inside a card (never the entire card).
+ */
+@Composable
+fun RelaySearchHighlightBox(
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(if (highlighted) 220 else 680),
+        label = "searchRowHighlightBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(if (highlighted) 220 else 680),
+        label = "searchRowHighlightBorder"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(
+                width = 1.25.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(12.dp)
+            )
+    ) {
+        content()
     }
 }

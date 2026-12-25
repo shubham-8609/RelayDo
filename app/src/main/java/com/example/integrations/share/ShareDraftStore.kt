@@ -18,6 +18,7 @@ data class ShareTaskDraft(
     val description: String = "",
     val imagePath: String? = null,
     val detectedUrl: String? = null,
+    val isScreenshotOnly: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis()
 ) {
     fun hasContent(): Boolean =
@@ -58,6 +59,7 @@ object ShareDraftStore {
                 description = obj.optString("description"),
                 imagePath = img,
                 detectedUrl = obj.optString("detectedUrl").takeIf { it.isNotBlank() },
+                isScreenshotOnly = obj.optBoolean("isScreenshotOnly", false),
                 createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
             )
         }.getOrNull()
@@ -82,6 +84,7 @@ object ShareDraftStore {
             put("description", draft.description)
             put("imagePath", draft.imagePath.orEmpty())
             put("detectedUrl", draft.detectedUrl.orEmpty())
+            put("isScreenshotOnly", draft.isScreenshotOnly)
             put("createdAtMillis", draft.createdAtMillis)
         }
         prefs(context).edit().putString(KEY_DRAFT_JSON, obj.toString()).apply()

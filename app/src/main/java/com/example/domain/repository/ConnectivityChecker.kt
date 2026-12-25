@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface ConnectivityChecker {
     val isOnline: StateFlow<Boolean>
     fun isCurrentlyConnected(): Boolean
+    fun unregister() {}
 }
 
 class AlwaysOnlineConnectivityChecker : ConnectivityChecker {

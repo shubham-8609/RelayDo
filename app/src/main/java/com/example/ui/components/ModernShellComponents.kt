@@ -118,35 +118,22 @@ data class RelayToastMessage(
  */
 @Stable
 class EclipseChromeState(
-    private val compactThresholdPx: Float,
-    private val expandThresholdPx: Float,
     private val topEdgeRangePx: Float
 ) {
     var scrollOffsetPx by mutableFloatStateOf(0f)
         private set
-    var isNavCompacted by mutableStateOf(false)
-        private set
-
-    private var scrollAccumulator = 0f
 
     val topEdgeProgress: Float
         get() = (scrollOffsetPx / topEdgeRangePx).coerceIn(0f, 1f)
 
     fun onResetScroll() {
         scrollOffsetPx = 0f
-        scrollAccumulator = 0f
-        isNavCompacted = false
     }
 
     val nestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             val dy = -available.y
             scrollOffsetPx = (scrollOffsetPx + dy).coerceAtLeast(0f)
-            if (scrollOffsetPx <= 4f) {
-                scrollAccumulator = 0f
-            }
-            // Keep bottom navigation pill at its normal full size & shape while scrolling
-            isNavCompacted = false
             return Offset.Zero
         }
     }
@@ -155,15 +142,9 @@ class EclipseChromeState(
 @Composable
 fun rememberEclipseChromeState(): EclipseChromeState {
     val density = LocalDensity.current
-    val compactPx = with(density) { 24.dp.toPx() }
-    val expandPx = with(density) { 12.dp.toPx() }
     val topRangePx = with(density) { 52.dp.toPx() }
-    return remember(compactPx, expandPx, topRangePx) {
-        EclipseChromeState(
-            compactThresholdPx = compactPx,
-            expandThresholdPx = expandPx,
-            topEdgeRangePx = topRangePx
-        )
+    return remember(topRangePx) {
+        EclipseChromeState(topEdgeRangePx = topRangePx)
     }
 }
 
@@ -196,16 +177,26 @@ fun EclipseNavPill(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    val touchExploration = remember(context) {
-        runCatching {
-            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-            am != null && am.isEnabled && am.isTouchExplorationEnabled
-        }.getOrDefault(false)
+    var touchExploration by remember(context) {
+        mutableStateOf(
+            runCatching {
+                val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                am != null && am.isEnabled && am.isTouchExplorationEnabled
+            }.getOrDefault(false)
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
+            touchExploration = enabled
+        }
+        am?.addTouchExplorationStateChangeListener(listener)
+        onDispose { am?.removeTouchExplorationStateChangeListener(listener) }
     }
 
     val useGlassFinish = appearance.liquidGlassEnabled && appearance.glassyNavBar
     val showQuickThemeCell = !useGlassFinish
-    val showLabels = useGlassFinish || appearance.showNavLabels
+    val showLabels = true
 
     val selectedIndex = tabs.indexOf(currentTab).coerceAtLeast(0)
     var isDragging by remember { mutableStateOf(false) }
@@ -228,7 +219,6 @@ fun EclipseNavPill(
     val latestOnScrubPosition by rememberUpdatedState(onScrubPosition)
     val latestOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
     val latestOnSelectTab by rememberUpdatedState(onSelectTab)
-    val latestOnToggleDarkLight by rememberUpdatedState(onToggleDarkLight)
 
     val targetFraction = when {
         isDragging -> dragFraction
@@ -241,7 +231,7 @@ fun EclipseNavPill(
             isDragging -> spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessHigh)
             pagerPositionProvider != null -> spring(dampingRatio = 0.96f, stiffness = Spring.StiffnessHigh)
             else -> tween(
-                durationMillis = (appearance.tabAnimationDurationMs * 0.85f).roundToInt().coerceIn(140, 680),
+                durationMillis = 360,
                 easing = FastOutSlowInEasing
             )
         },
@@ -251,11 +241,6 @@ fun EclipseNavPill(
         targetValue = if (isDragging || abs(animatedFraction - selectedIndex) > 0.08f) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.60f, stiffness = 360f),
         label = "eclipsePillLift"
-    )
-    val compactProgress by animateFloatAsState(
-        targetValue = if (isCompacted && !touchExploration && !isDragging && !isPressedDown) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 280f),
-        label = "eclipseCompact"
     )
     val pressScale by animateFloatAsState(
         targetValue = if (isPressedDown) 1.018f else 1f,
@@ -292,9 +277,6 @@ fun EclipseNavPill(
         MaterialTheme.colorScheme.surface
     }
 
-    val compactDropPx = 0f
-    val compactFactor = 1f
-
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -308,10 +290,10 @@ fun EclipseNavPill(
                 .fillMaxWidth()
                 .height(66.dp)
                 .graphicsLayer {
-                    scaleX = compactFactor * pressScale
-                    scaleY = compactFactor * pressScale
+                    scaleX = pressScale
+                    scaleY = pressScale
                     translationX = rubberX
-                    translationY = rubberY + compactDropPx * compactProgress
+                    translationY = rubberY
                 }
                 .let { mod ->
                     if (useGlassFinish) {
@@ -369,15 +351,15 @@ fun EclipseNavPill(
                             val activeCellCount = tabs.size + if (quickCellActive) 1 else 0
                             val downCell = ((startX / barWidthPx) * activeCellCount).toInt().coerceIn(0, activeCellCount - 1)
                             val startedInThemeCell = quickCellActive && downCell == tabs.size
+                            // Let the theme cell's dedicated clickable handle taps without double-firing
+                            if (startedInThemeCell) return@awaitEachGesture
 
                             isPressedDown = true
                             touchOffset = down.position
                             var moved = false
                             var currentTarget = downCell.coerceIn(0, tabs.size - 1)
-                            if (!startedInThemeCell) {
-                                hoveredIndex = currentTarget
-                                dragFraction = currentTarget.toFloat()
-                            }
+                            hoveredIndex = currentTarget
+                            dragFraction = currentTarget.toFloat()
 
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -391,17 +373,8 @@ fun EclipseNavPill(
                                     dragShiftPx = Offset.Zero
                                     if (moved) {
                                         latestOnScrubStateChanged?.invoke(false)
-                                    }
-                                    if (startedInThemeCell && !moved) {
-                                        if (latestAppearance.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        latestOnToggleDarkLight()
-                                    } else if (moved) {
                                         val finalTab = tabs[currentTarget]
-                                        if (latestAppearance.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         latestOnSelectTab(finalTab)
                                     }
                                     break
@@ -441,9 +414,7 @@ fun EclipseNavPill(
                                     if (nextTarget != currentTarget) {
                                         currentTarget = nextTarget
                                         hoveredIndex = nextTarget
-                                        if (latestAppearance.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                     change.consume()
                                 }
@@ -516,7 +487,7 @@ fun EclipseNavPill(
                                     indication = null,
                                     role = Role.Tab,
                                     onClick = {
-                                        if (tab != currentTab && appearance.hapticsEnabled) {
+                                        if (tab != currentTab) {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                         onSelectTab(tab)
@@ -618,9 +589,7 @@ fun EclipseNavPill(
                                     indication = null,
                                     role = Role.Button,
                                     onClick = {
-                                        if (appearance.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onToggleDarkLight()
                                     }
                                 )
@@ -677,12 +646,12 @@ fun StandardSolidBottomNavBar(
                 NavigationBarItem(
                     selected = selected,
                     onClick = {
-                        if (tab != currentTab && appearance.hapticsEnabled) {
+                        if (tab != currentTab) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         onSelectTab(tab)
                     },
-                    alwaysShowLabel = appearance.showNavLabels,
+                    alwaysShowLabel = true,
                     icon = {
                         Box(contentAlignment = Alignment.TopEnd) {
                             Icon(
@@ -711,15 +680,13 @@ fun StandardSolidBottomNavBar(
                             }
                         }
                     },
-                    label = if (appearance.showNavLabels) {
-                        {
-                            Text(
-                                text = tab.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else null,
+                    label = {
+                        Text(
+                            text = tab.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     modifier = Modifier.testTag("nav_bar_${tab.name.lowercase()}")
                 )
             }
@@ -869,7 +836,7 @@ fun SlidableToastHost(
                         )
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

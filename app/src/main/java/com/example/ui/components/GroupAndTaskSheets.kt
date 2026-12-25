@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Link
@@ -83,6 +86,8 @@ fun CreateGroupSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -239,6 +244,8 @@ fun JoinGroupSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -395,7 +402,20 @@ fun RelayDatePickerDialog(
     onDismiss: () -> Unit,
     onDateSelected: (Long) -> Unit
 ) {
-    val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = initialMillis,
+        selectableDates = object : androidx.compose.material3.SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                val startOfToday = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                return utcTimeMillis >= startOfToday
+            }
+        }
+    )
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
@@ -432,13 +452,15 @@ fun RelayTimePickerDialog(
     onDismiss: () -> Unit,
     onTimeSelected: (Long) -> Unit
 ) {
+    val context = LocalContext.current
+    val use24Hour = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
     val initCal = remember(initialMillis) {
         Calendar.getInstance().apply { timeInMillis = initialMillis }
     }
     val timeState = rememberTimePickerState(
         initialHour = initCal.get(Calendar.HOUR_OF_DAY),
         initialMinute = initCal.get(Calendar.MINUTE),
-        is24Hour = false
+        is24Hour = use24Hour
     )
     AlertDialog(
         onDismissRequest = onDismiss,

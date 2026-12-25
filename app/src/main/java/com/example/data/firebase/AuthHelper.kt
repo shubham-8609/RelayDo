@@ -9,8 +9,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.network.AndroidConnectivityChecker
+import com.example.domain.repository.ConnectivityChecker
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -41,6 +43,7 @@ private const val AUTH_TIMEOUT_MSG = "Connection is too slow or timed out. Check
 
 private suspend fun runAuthWithNetworkGuard(
     context: Context?,
+    connectivityChecker: ConnectivityChecker?,
     scope: CoroutineScope,
     onSlowConnection: () -> Unit,
     onAuthError: (String) -> Unit,
@@ -48,7 +51,12 @@ private suspend fun runAuthWithNetworkGuard(
     defaultErrorMsg: String,
     block: suspend () -> Unit
 ) {
-    if (context != null && !AndroidConnectivityChecker(context).isCurrentlyConnected()) {
+    val online = when {
+        connectivityChecker != null -> connectivityChecker.isCurrentlyConnected()
+        context != null -> AndroidConnectivityChecker.isConnectedOnce(context)
+        else -> true
+    }
+    if (!online) {
         onAuthError(AUTH_OFFLINE_MSG)
         return
     }
@@ -63,6 +71,8 @@ private suspend fun runAuthWithNetworkGuard(
         }
     } catch (_: TimeoutCancellationException) {
         onAuthError(AUTH_TIMEOUT_MSG)
+    } catch (_: NoCredentialException) {
+        onAuthError("No Google account found on this device. Add one in Android Settings and try again.")
     } catch (e: GetCredentialCancellationException) {
         Log.w("Auth", "Sign-in cancelled/dismissed: ${e.message}")
         onCancelled()
@@ -81,13 +91,16 @@ fun attemptAutoSignIn(
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    connectivityChecker: ConnectivityChecker? = null
 ) {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
     }
-    if (!AndroidConnectivityChecker(context).isCurrentlyConnected()) {
+    val online = connectivityChecker?.isCurrentlyConnected()
+        ?: AndroidConnectivityChecker.isConnectedOnce(context)
+    if (!online) {
         onUnauthenticated()
         return
     }
@@ -145,7 +158,8 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
-    onSlowConnection: () -> Unit = {}
+    onSlowConnection: () -> Unit = {},
+    connectivityChecker: ConnectivityChecker? = null
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context")
@@ -166,6 +180,7 @@ fun onGoogleSignInClicked(
     scope.launch {
         runAuthWithNetworkGuard(
             context = context,
+            connectivityChecker = connectivityChecker,
             scope = scope,
             onSlowConnection = onSlowConnection,
             onAuthError = onAuthError,
@@ -189,7 +204,7 @@ fun onGoogleSignInClicked(
 fun performSignOut(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
-    beforeSignOut: () -> Unit = {},
+    beforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {

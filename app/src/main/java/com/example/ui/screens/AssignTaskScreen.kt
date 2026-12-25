@@ -95,6 +95,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
 import com.example.ui.components.RelayCardDivider
 import com.example.ui.components.RelayChip
 import com.example.ui.components.RelayConfirmDialog
@@ -240,16 +241,22 @@ fun AssignTaskScreen(
     var showExitConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     // Live local Google Calendar conflict detection while picking a due time
-    LaunchedEffect(dueAtMillis, calendarSettings.enabled, calendarSettings.conflictCheckEnabled, calendarSettings.defaultDurationMinutes) {
+    val editingTaskId = taskToEdit?.id
+    LaunchedEffect(dueAtMillis, calendarSettings.enabled, calendarSettings.conflictCheckEnabled, calendarSettings.defaultDurationMinutes, editingTaskId) {
         if (!calendarSettings.conflictCheckEnabled || !CalendarSyncEngine.hasReadPermission(context)) {
             conflictInfo = null
             return@LaunchedEffect
         }
         conflictInfo = withContext(Dispatchers.IO) {
+            val excludeEventId = editingTaskId?.takeIf { it.isNotBlank() }?.let { id ->
+                com.example.integrations.calendar.CalendarPreferencesStore(context)
+                    .loadBindings()[id]?.eventId
+            }
             CalendarSyncEngine.findConflict(
                 context = context,
                 dueMillis = dueAtMillis,
-                durationMinutes = calendarSettings.defaultDurationMinutes
+                durationMinutes = calendarSettings.defaultDurationMinutes,
+                excludeEventId = excludeEventId
             )
         }
     }
@@ -583,8 +590,20 @@ fun AssignTaskScreen(
                     // 2. TASK DETAILS & PRIORITY (Compact Structured Card)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         RelaySectionEyebrow("Task Details")
-                        val sharedImagePath = initialShareDraft?.imagePath?.takeIf { !isEditMode && File(it).exists() }
-                        if (sharedImagePath != null) {
+                        val sharedImagePath by androidx.compose.runtime.produceState<String?>(
+                            initialValue = null,
+                            key1 = initialShareDraft?.imagePath,
+                            key2 = isEditMode
+                        ) {
+                            val candidate = initialShareDraft?.imagePath
+                            value = if (!isEditMode && !candidate.isNullOrBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    candidate.takeIf { File(it).exists() }
+                                }
+                            } else null
+                        }
+                        val activeSharedImage = sharedImagePath
+                        if (activeSharedImage != null) {
                             RelaySolidCard(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                                 borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
@@ -597,7 +616,7 @@ fun AssignTaskScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     AsyncImage(
-                                        model = File(sharedImagePath),
+                                        model = File(activeSharedImage),
                                         contentDescription = "Shared screenshot preview",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -631,14 +650,14 @@ fun AssignTaskScreen(
                                                         ocrStatus = "Reading text on-device…"
                                                         scope.launch {
                                                             val res = withContext(Dispatchers.IO) {
-                                                                ScreenshotTextExtractor.extractTaskText(context, sharedImagePath)
+                                                                ScreenshotTextExtractor.extractTaskText(context, activeSharedImage)
                                                             }
                                                             ocrBusy = false
                                                             res.onSuccess { extracted ->
                                                                 if (extracted.title.isBlank() && extracted.description.isBlank()) {
                                                                     ocrStatus = "No readable text found."
                                                                 } else {
-                                                                    if (title.isBlank() || title == "Review screenshot") {
+                                                                    if (title.isBlank() || initialShareDraft?.isScreenshotOnly == true) {
                                                                         title = extracted.title.take(120)
                                                                     }
                                                                     val merged = if (description.isBlank()) {
@@ -819,19 +838,23 @@ fun AssignTaskScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        listOf(
-                                            "+15m" to 15 * 60_000L,
-                                            "+1h" to 60 * 60_000L,
-                                            "+3h" to 3 * 60 * 60_000L,
-                                            "Tomorrow" to 24 * 60 * 60_000L
-                                        ).forEach { (label, delta) ->
+                                        listOf("+15m", "+1h", "+3h", "Tomorrow").forEach { label ->
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { dueAtMillis = System.currentTimeMillis() + delta }
+                                                    .clickable {
+                                                        val cal = Calendar.getInstance()
+                                                        when (label) {
+                                                            "+15m" -> cal.add(Calendar.MINUTE, 15)
+                                                            "+1h" -> cal.add(Calendar.HOUR_OF_DAY, 1)
+                                                            "+3h" -> cal.add(Calendar.HOUR_OF_DAY, 3)
+                                                            "Tomorrow" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                                                        }
+                                                        dueAtMillis = cal.timeInMillis
+                                                    }
                                             ) {
                                                 Box(
                                                     modifier = Modifier.padding(vertical = 7.dp),
@@ -971,11 +994,11 @@ fun AssignTaskScreen(
                                                 onValueChange = { raw ->
                                                     val digits = raw.filter { it.isDigit() }.take(4)
                                                     customMinutesText = digits
-                                                    digits.toIntOrNull()?.let { parsed ->
-                                                        overdueIntervalMinutes = parsed.coerceIn(1, 1440)
-                                                    }
+                                                    val parsed = digits.toIntOrNull()
+                                                    overdueIntervalMinutes = (parsed ?: 15).coerceIn(1, 1440)
                                                 },
-                                                label = "Minutes",
+                                                label = if (customMinutesText.isBlank()) "Minutes (default 15)" else "Minutes",
+                                                placeholder = "15",
                                                 singleLine = true,
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                 modifier = Modifier

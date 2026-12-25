@@ -1,6 +1,8 @@
 package com.example.data.firebase
 
 import android.util.Log
+import com.example.BuildConfig
+import com.example.data.logging.RelayDiagnostics
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -27,6 +29,14 @@ fun handleFirestoreError(
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
+    val code = (rootError as? FirebaseFirestoreException)?.code?.name ?: rootError.javaClass.simpleName
+    val safeSummary = "Firestore ${operationType.value} failed ($code)"
+
+    if (!BuildConfig.DEBUG) {
+        RelayDiagnostics.recordError("FirestoreError", safeSummary, rootError)
+        return safeSummary
+    }
+
     val currentUser = Firebase.auth.currentUser
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
@@ -52,5 +62,6 @@ fun handleFirestoreError(
 
     val jsonString = errorInfoJson.toString()
     Log.e("FirestoreError", "Firestore Error: $jsonString")
+    RelayDiagnostics.recordError("FirestoreError", safeSummary, rootError)
     return jsonString
 }

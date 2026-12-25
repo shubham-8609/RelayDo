@@ -51,8 +51,18 @@ data class CalendarInboundChange(
 object CalendarSyncEngine {
     const val EXTENDED_PROP_TASK_ID = "relaydo_task_id"
     const val DRIFT_THRESHOLD_MS = 5L * 60L * 1000L // 5 minutes
+    const val DEFAULT_LEAD_MINUTES_BEFORE_DUE = 30
     private const val STEP_MS = 15L * 60L * 1000L // 15-minute slot scan step
     private const val MAX_LOOKAHEAD_MS = 8L * 60L * 60L * 1000L // 8 hours
+
+    /**
+     * Computes the calendar event window ending RIGHT at the task due time:
+     * e.g., a 5:00 PM due task blocks 4:30 PM – 5:00 PM (30 minutes before due).
+     */
+    fun computeEventWindow(dueMillis: Long, leadMinutes: Int = DEFAULT_LEAD_MINUTES_BEFORE_DUE): Pair<Long, Long> {
+        val leadMs = leadMinutes.coerceIn(15, 120) * 60_000L
+        return (dueMillis - leadMs) to dueMillis
+    }
 
     fun hasCalendarPermission(context: Context): Boolean {
         val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
@@ -112,8 +122,8 @@ object CalendarSyncEngine {
     }
 
     /**
-     * Checks local calendar instances for scheduling conflicts overlapping [dueMillis, dueMillis + durationMinutes].
-     * Also computes the earliest open slot within the next 8 hours.
+     * Checks local calendar instances for scheduling conflicts overlapping the 30-min pre-due block
+     * [dueMillis - durationMinutes, dueMillis]. Also computes the earliest open due time within 8 hours.
      */
     fun findConflict(
         context: Context,
@@ -123,10 +133,11 @@ object CalendarSyncEngine {
     ): CalendarConflictInfo? {
         if (!hasReadPermission(context) || dueMillis <= 0L) return null
         val durationMs = durationMinutes.coerceIn(15, 120) * 60_000L
-        val windowEnd = dueMillis + MAX_LOOKAHEAD_MS + durationMs
+        val (blockStart, _) = computeEventWindow(dueMillis, durationMinutes)
+        val windowEnd = dueMillis + MAX_LOOKAHEAD_MS
 
         val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-        ContentUris.appendId(uriBuilder, dueMillis)
+        ContentUris.appendId(uriBuilder, blockStart)
         ContentUris.appendId(uriBuilder, windowEnd)
 
         val projection = arrayOf(
@@ -165,28 +176,28 @@ object CalendarSyncEngine {
         return computeConflictFromIntervals(dueMillis, durationMs, busy)
     }
 
-    /** Pure, unit-testable overlap & next-free-slot solver. */
+    /** Pure, unit-testable overlap & next-free-due-time solver for the [dueMillis - durationMs, dueMillis] window. */
     fun computeConflictFromIntervals(
         dueMillis: Long,
         durationMs: Long,
         busyIntervals: List<Triple<String, Long, Long>>
     ): CalendarConflictInfo? {
-        val targetEnd = dueMillis + durationMs
+        val targetStart = dueMillis - durationMs
         val hit = busyIntervals.firstOrNull { (_, start, end) ->
-            dueMillis < end && targetEnd > start
+            targetStart < end && dueMillis > start
         } ?: return null
 
-        var candidate = dueMillis + STEP_MS
+        var candidateDue = dueMillis + STEP_MS
         val limit = dueMillis + MAX_LOOKAHEAD_MS
         var suggested: Long? = null
-        while (candidate <= limit) {
-            val candEnd = candidate + durationMs
-            val overlaps = busyIntervals.any { (_, start, end) -> candidate < end && candEnd > start }
+        while (candidateDue <= limit) {
+            val candStart = candidateDue - durationMs
+            val overlaps = busyIntervals.any { (_, start, end) -> candStart < end && candidateDue > start }
             if (!overlaps) {
-                suggested = candidate
+                suggested = candidateDue
                 break
             }
-            candidate += STEP_MS
+            candidateDue += STEP_MS
         }
         return CalendarConflictInfo(
             conflictingTitle = hit.first,
@@ -206,7 +217,8 @@ object CalendarSyncEngine {
         tasks: List<SharedTask>,
         currentUserId: String,
         activeGroupIds: Set<String>,
-        groupsLoaded: Boolean
+        groupsLoaded: Boolean,
+        reconcileDeletions: Boolean = true
     ): Int {
         val settings = store.settings.value
         val calendarId = settings.selectedCalendarId ?: return 0
@@ -262,9 +274,10 @@ object CalendarSyncEngine {
                         eventId = existing.eventId,
                         title = doneTitle,
                         description = buildDescription(task, completed = true),
-                        startMillis = dueMs,
+                        dueMillis = dueMs,
                         durationMinutes = settings.defaultDurationMinutes,
-                        reminderMinutes = 0 // remove reminder once finished
+                        reminderMinutes = 0,
+                        includeReminder = false // remove reminder once finished
                     )
                     bindings[task.id] = CalendarTaskBinding(
                         eventId = existing.eventId,
@@ -277,7 +290,7 @@ object CalendarSyncEngine {
                 continue
             }
 
-            // Active (PENDING or RESCHEDULE_PROPOSED)
+            // Active (PENDING or RESCHEDULE_PROPOSED): block [dueMs - durationMinutes, dueMs] (default 30m before due)
             val eventTitle = "[RelayDo] ${task.title}"
             if (existing != null && eventExists(context, existing.eventId)) {
                 val needsUpdate = existing.lastSyncedDueMillis != dueMs ||
@@ -289,9 +302,10 @@ object CalendarSyncEngine {
                         eventId = existing.eventId,
                         title = eventTitle,
                         description = buildDescription(task, completed = false),
-                        startMillis = dueMs,
+                        dueMillis = dueMs,
                         durationMinutes = settings.defaultDurationMinutes,
-                        reminderMinutes = settings.defaultReminderMinutes
+                        reminderMinutes = settings.defaultReminderMinutes,
+                        includeReminder = true
                     )
                     bindings[task.id] = CalendarTaskBinding(
                         eventId = existing.eventId,
@@ -308,9 +322,10 @@ object CalendarSyncEngine {
                     taskId = task.id,
                     title = eventTitle,
                     description = buildDescription(task, completed = false),
-                    startMillis = dueMs,
+                    dueMillis = dueMs,
                     durationMinutes = settings.defaultDurationMinutes,
-                    reminderMinutes = settings.defaultReminderMinutes
+                    reminderMinutes = settings.defaultReminderMinutes,
+                    includeReminder = true
                 )
                 if (newEventId != null && newEventId > 0L) {
                     bindings[task.id] = CalendarTaskBinding(
@@ -324,12 +339,14 @@ object CalendarSyncEngine {
             }
         }
 
-        // Remove stale bindings whose tasks vanished locally (e.g. removed from team)
-        val staleKeys = bindings.keys.filter { it !in seenIds }
-        staleKeys.forEach { taskId ->
-            bindings[taskId]?.let { deleteEvent(resolver, it.eventId) }
-            bindings.remove(taskId)
-            changedCount++
+        // Only purge stale bindings during a full foreground sync once team membership has loaded
+        if (reconcileDeletions && groupsLoaded) {
+            val staleKeys = bindings.keys.filter { it !in seenIds }
+            staleKeys.forEach { taskId ->
+                bindings[taskId]?.let { deleteEvent(resolver, it.eventId) }
+                bindings.remove(taskId)
+                changedCount++
+            }
         }
 
         if (changedCount > 0) {
@@ -362,9 +379,9 @@ object CalendarSyncEngine {
             if (task.deleted) return@forEach
             val status = task.statusEnum()
             if (status != TaskStatus.PENDING && status != TaskStatus.RESCHEDULE_PROPOSED) return@forEach
-            val eventStart = queryEventStartMillis(context, binding.eventId) ?: return@forEach
-            val movedFromSynced = abs(eventStart - binding.lastSyncedDueMillis) >= DRIFT_THRESHOLD_MS
-            val movedFromTask = abs(eventStart - task.dueMillis()) >= DRIFT_THRESHOLD_MS
+            val eventDue = queryEventDueMillis(context, binding.eventId, settings.defaultDurationMinutes) ?: return@forEach
+            val movedFromSynced = abs(eventDue - binding.lastSyncedDueMillis) >= DRIFT_THRESHOLD_MS
+            val movedFromTask = abs(eventDue - task.dueMillis()) >= DRIFT_THRESHOLD_MS
             if (movedFromSynced && movedFromTask) {
                 val isAssigner = task.assignerId == currentUserId
                 val canPropose = TaskAccessPolicy.canRespondToTask(
@@ -377,7 +394,7 @@ object CalendarSyncEngine {
                         CalendarInboundChange(
                             task = task,
                             calendarEventId = binding.eventId,
-                            calendarDueMillis = eventStart,
+                            calendarDueMillis = eventDue,
                             isAssigner = isAssigner,
                             canProposeReschedule = canPropose
                         )
@@ -403,9 +420,10 @@ object CalendarSyncEngine {
             eventId = binding.eventId,
             title = "[RelayDo] ${task.title}",
             description = buildDescription(task, completed = false),
-            startMillis = dueMs,
+            dueMillis = dueMs,
             durationMinutes = settings.defaultDurationMinutes,
-            reminderMinutes = settings.defaultReminderMinutes
+            reminderMinutes = settings.defaultReminderMinutes,
+            includeReminder = true
         )
         bindings[task.id] = binding.copy(lastSyncedDueMillis = dueMs)
         store.saveBindings(bindings)
@@ -430,27 +448,29 @@ object CalendarSyncEngine {
         taskId: String,
         title: String,
         description: String,
-        startMillis: Long,
+        dueMillis: Long,
         durationMinutes: Int,
-        reminderMinutes: Int
+        reminderMinutes: Int,
+        includeReminder: Boolean
     ): Long? = runCatching {
-        val durationMs = durationMinutes.coerceIn(15, 120) * 60_000L
+        val (eventStart, eventEnd) = computeEventWindow(dueMillis, durationMinutes)
+        val clampedReminder = reminderMinutes.coerceIn(0, 120)
         val values = ContentValues().apply {
-            put(CalendarContract.Events.DTSTART, startMillis)
-            put(CalendarContract.Events.DTEND, startMillis + durationMs)
+            put(CalendarContract.Events.DTSTART, eventStart)
+            put(CalendarContract.Events.DTEND, eventEnd)
             put(CalendarContract.Events.TITLE, title)
             put(CalendarContract.Events.DESCRIPTION, description)
             put(CalendarContract.Events.CALENDAR_ID, calendarId)
             put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-            put(CalendarContract.Events.HAS_ALARM, if (reminderMinutes > 0) 1 else 0)
+            put(CalendarContract.Events.HAS_ALARM, if (includeReminder) 1 else 0)
         }
         val eventUri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
             ?: return null
         val eventId = ContentUris.parseId(eventUri)
-        if (reminderMinutes > 0) {
+        if (includeReminder) {
             val remValues = ContentValues().apply {
                 put(CalendarContract.Reminders.EVENT_ID, eventId)
-                put(CalendarContract.Reminders.MINUTES, reminderMinutes)
+                put(CalendarContract.Reminders.MINUTES, clampedReminder)
                 put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
             }
             context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, remValues)
@@ -472,19 +492,21 @@ object CalendarSyncEngine {
         eventId: Long,
         title: String,
         description: String,
-        startMillis: Long,
+        dueMillis: Long,
         durationMinutes: Int,
-        reminderMinutes: Int
+        reminderMinutes: Int,
+        includeReminder: Boolean
     ) {
         runCatching {
-            val durationMs = durationMinutes.coerceIn(15, 120) * 60_000L
+            val (eventStart, eventEnd) = computeEventWindow(dueMillis, durationMinutes)
+            val clampedReminder = reminderMinutes.coerceIn(0, 120)
             val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
             val values = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, title)
                 put(CalendarContract.Events.DESCRIPTION, description)
-                put(CalendarContract.Events.DTSTART, startMillis)
-                put(CalendarContract.Events.DTEND, startMillis + durationMs)
-                put(CalendarContract.Events.HAS_ALARM, if (reminderMinutes > 0) 1 else 0)
+                put(CalendarContract.Events.DTSTART, eventStart)
+                put(CalendarContract.Events.DTEND, eventEnd)
+                put(CalendarContract.Events.HAS_ALARM, if (includeReminder) 1 else 0)
             }
             context.contentResolver.update(uri, values, null, null)
             // Replace reminders cleanly
@@ -493,10 +515,10 @@ object CalendarSyncEngine {
                 "${CalendarContract.Reminders.EVENT_ID} = ?",
                 arrayOf(eventId.toString())
             )
-            if (reminderMinutes > 0) {
+            if (includeReminder) {
                 val remValues = ContentValues().apply {
                     put(CalendarContract.Reminders.EVENT_ID, eventId)
-                    put(CalendarContract.Reminders.MINUTES, reminderMinutes)
+                    put(CalendarContract.Reminders.MINUTES, clampedReminder)
                     put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
                 }
                 context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, remValues)
@@ -526,17 +548,34 @@ object CalendarSyncEngine {
         }.getOrDefault(false)
     }
 
-    private fun queryEventStartMillis(context: Context, eventId: Long): Long? {
+    /**
+     * Reads DTEND (the task deadline represented by our [due - lead, due] event block),
+     * falling back to DTSTART + durationMs if DTEND is missing.
+     */
+    private fun queryEventDueMillis(context: Context, eventId: Long, durationMinutes: Int): Long? {
         val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+        val durationMs = durationMinutes.coerceIn(15, 120) * 60_000L
         return runCatching {
             context.contentResolver.query(
                 uri,
-                arrayOf(CalendarContract.Events.DTSTART, CalendarContract.Events.DELETED),
+                arrayOf(
+                    CalendarContract.Events.DTEND,
+                    CalendarContract.Events.DTSTART,
+                    CalendarContract.Events.DELETED
+                ),
                 null,
                 null,
                 null
             )?.use { c ->
-                if (c.moveToFirst() && c.getInt(1) == 0) c.getLong(0) else null
+                if (c.moveToFirst() && c.getInt(2) == 0) {
+                    val end = c.getLong(0)
+                    val start = c.getLong(1)
+                    when {
+                        end > 0L -> end
+                        start > 0L -> start + durationMs
+                        else -> null
+                    }
+                } else null
             }
         }.getOrNull()
     }
